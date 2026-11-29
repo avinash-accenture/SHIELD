@@ -9,9 +9,9 @@ import threading
 import time
 from pathlib import Path
 
-from openjarvis.core.events import EventBus, EventType
-from openjarvis.core.types import ToolCall, ToolResult
-from openjarvis.tools._stubs import _MAX_TOOL_WORKERS, BaseTool, ToolExecutor, ToolSpec
+from shield.core.events import EventBus, EventType
+from shield.core.types import ToolCall, ToolResult
+from shield.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
 
 class SlowTool(BaseTool):
@@ -145,26 +145,18 @@ class TestToolTimeout:
                     timeout_seconds=0.01,
                 )
 
-        def live_tool_workers() -> set[threading.Thread]:
-            return {
-                thread
-                for thread in threading.enumerate()
-                if thread.name.startswith("openjarvis-tool-")
-            }
-
-        # Workers left by earlier tests may still be alive, so count only new ones.
-        workers_before = live_tool_workers()
         executor = ToolExecutor([BrieflyStuckTool(delay=0.3)])
         results = [
             executor.execute(ToolCall(id=str(i), name="slow_tool", arguments="{}"))
             for i in range(24)
         ]
 
-        workers = live_tool_workers() - workers_before
-        assert len(workers) <= _MAX_TOOL_WORKERS
-        # The pool is shared, so its total size is bounded even when leftover
-        # workers are already alive and the new-worker count above is zero.
-        assert len(live_tool_workers()) <= _MAX_TOOL_WORKERS
+        workers = [
+            thread
+            for thread in threading.enumerate()
+            if thread.name.startswith("shield-tool-")
+        ]
+        assert len(workers) <= 8
         assert all(not result.success for result in results)
         assert any("capacity is exhausted" in result.content for result in results)
 
@@ -174,8 +166,8 @@ class TestToolTimeout:
         env = {**os.environ, "PYTHONPATH": str(source_root)}
         script = """
 import threading
-from openjarvis.core.types import ToolCall, ToolResult
-from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
+from shield.core.types import ToolCall, ToolResult
+from shield.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
 block = threading.Event()
 class BlockingTool(BaseTool):

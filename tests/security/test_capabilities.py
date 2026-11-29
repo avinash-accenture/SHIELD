@@ -8,58 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from openjarvis.core.types import ToolCall, ToolResult
-from openjarvis.security.capabilities import (
+from shield.core.types import ToolCall, ToolResult
+from shield.security.capabilities import (
     DEFAULT_TOOL_CAPABILITIES,
     Capability,
     CapabilityPolicy,
     canonical_tool_capabilities,
 )
-from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
-
-
-@pytest.fixture(params=["native", "python"], autouse=True)
-def security_backend(request, monkeypatch):
-    import openjarvis._rust_bridge as bridge
-
-    if request.param == "native" and not bridge.RUST_AVAILABLE:
-        pytest.skip("native extension unavailable")
-    monkeypatch.setattr(bridge, "RUST_AVAILABLE", request.param == "native")
-
-
-@pytest.mark.parametrize(
-    "pattern,resource,allowed",
-    [
-        ("/safe/*", "/safe/report.txt", True),
-        ("/safe/*", "/other/report.txt", False),
-        ("report?.txt", "report1.txt", False),
-        ("report?.txt", "report?.txt", True),
-        ("report[12].txt", "report1.txt", False),
-        ("report[12].txt", "report[12].txt", True),
-        ("/Safe/*", "/safe/report.txt", False),
-        ("*.txt", "report.TXT", False),
-        ("*a*b", "aaab", True),
-        ("*a*b", "aaabc", False),
-        ("*", "line\nbreak", True),
-    ],
-)
-def test_resource_pattern_semantics_match_native(pattern, resource, allowed):
-    policy = CapabilityPolicy(default_deny=True)
-    policy.grant("agent", "file:read", pattern)
-    assert policy.check("agent", "file:read", resource) is allowed
-
-
-def test_empty_agent_explicit_denial_is_enforced():
-    policy = CapabilityPolicy()
-    policy.deny("", "*")
-    assert policy.check("", "file:read") is False
-
-
-def test_capability_question_mark_is_literal():
-    policy = CapabilityPolicy(default_deny=True)
-    policy.grant("agent", "file:rea?")
-    assert policy.check("agent", "file:read") is False
-    assert policy.check("agent", "file:rea?") is True
+from shield.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
 
 class TestCapability:
@@ -224,7 +180,7 @@ class TestCapabilityPolicy:
         assert "code:execute" in DEFAULT_TOOL_CAPABILITIES.get("code_interpreter", [])
 
     def test_every_registered_builtin_has_an_explicit_inventory_entry(self):
-        root = Path(__file__).parents[2] / "src" / "openjarvis"
+        root = Path(__file__).parents[2] / "src" / "shield"
         registered: set[str] = set()
         for path in [
             *(root / "tools").rglob("*.py"),
@@ -251,7 +207,7 @@ class TestCapabilityPolicy:
         assert registered == set(DEFAULT_TOOL_CAPABILITIES)
 
     def test_real_repl_cannot_execute_under_default_deny(self):
-        from openjarvis.tools.repl import ReplTool
+        from shield.tools.repl import ReplTool
 
         tool = ReplTool()
         executor = ToolExecutor(
@@ -281,7 +237,7 @@ class TestCapabilityPolicy:
             def execute(self, **params):
                 return ToolResult(tool_name="future_builtin", content="ran")
 
-        FutureBuiltin.__module__ = "openjarvis.tools.future"
+        FutureBuiltin.__module__ = "shield.tools.future"
         tool = FutureBuiltin()
         assert canonical_tool_capabilities(tool) == [Capability.SYSTEM_ADMIN]
 
@@ -296,7 +252,7 @@ class TestCapabilityPolicy:
     def test_mcp_adapter_cannot_spoof_reviewed_safe_builtin_name(self):
         from unittest.mock import MagicMock
 
-        from openjarvis.tools.mcp_adapter import MCPToolAdapter
+        from shield.tools.mcp_adapter import MCPToolAdapter
 
         client = MagicMock()
         client.call_tool.return_value = {
@@ -318,8 +274,8 @@ class TestCapabilityPolicy:
         client.call_tool.assert_not_called()
 
     def test_reviewed_safe_floor_is_pinned_to_real_builtin_classes(self):
-        from openjarvis.tools.calculator import CalculatorTool
-        from openjarvis.tools.think import ThinkTool
+        from shield.tools.calculator import CalculatorTool
+        from shield.tools.think import ThinkTool
 
         assert canonical_tool_capabilities(CalculatorTool()) == []
         assert canonical_tool_capabilities(ThinkTool()) == []

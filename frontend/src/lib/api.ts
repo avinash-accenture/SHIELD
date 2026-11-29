@@ -1,7 +1,6 @@
 import type { ModelInfo, SavingsData, ServerInfo } from '../types';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './supabase';
 import { serializeToolCallArguments } from './tool-call';
-import { timeZoneHeaders } from './timezone';
 
 // ---------------------------------------------------------------------------
 // Supabase config
@@ -42,7 +41,7 @@ export async function saveCloudKey(keyName: string, keyValue: string): Promise<v
 
 // Cached API base URL fetched from the Tauri backend at startup.
 // This avoids hardcoding the port — the Rust backend is the single
-// source of truth for JARVIS_PORT.
+// source of truth for SHIELD_PORT.
 let _tauriApiBase: string | null = null;
 
 /** Pre-fetch the API base URL from the Tauri backend (call once at init). */
@@ -60,7 +59,7 @@ const DESKTOP_API_FALLBACK = 'http://127.0.0.1:8000';
 
 const getSettingsApiUrl = (): string => {
   try {
-    const raw = localStorage.getItem('openjarvis-settings');
+    const raw = localStorage.getItem('shield-settings');
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed.apiUrl) return parsed.apiUrl.replace(/\/+$/, '');
@@ -77,21 +76,21 @@ export const getBase = (): string => {
   return '';
 };
 
-// Resolve the local server API key (OPENJARVIS_API_KEY). When `jarvis serve`
+// Resolve the local server API key (SHIELD_API_KEY). When `shield serve`
 // is started with a key, AuthMiddleware 401s every /v1 and /api request that
 // lacks a Bearer token — so the frontend must send it (#266). Sourced from the
 // same settings blob as the API URL, with an optional build-time env override.
 // Returns '' when unset, so a keyless local server keeps working unchanged.
 export const getApiKey = (): string => {
   try {
-    const raw = localStorage.getItem('openjarvis-settings');
+    const raw = localStorage.getItem('shield-settings');
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed.apiKey) return String(parsed.apiKey);
     }
   } catch {}
-  if (import.meta.env.VITE_OPENJARVIS_API_KEY) {
-    return import.meta.env.VITE_OPENJARVIS_API_KEY as string;
+  if (import.meta.env.VITE_SHIELD_API_KEY) {
+    return import.meta.env.VITE_SHIELD_API_KEY as string;
   }
   return '';
 };
@@ -109,45 +108,16 @@ export const authHeaders = (
 // Centralized fetch for the local server: prepends getBase() and injects the
 // Bearer auth header (when a key is set) on every call. Using this everywhere
 // guarantees no /v1 or /api request is sent without auth — the bug in #266 was
-// that direct fetch() calls omitted the header and 401'd. `path` can be a
-// server-relative path or an absolute URL on the configured API server.
-// Never forward that server's credentials to another origin or app prefix.
-const resolveApiUrl = (path: string): string => {
-  if (path.startsWith('//') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path) || path.trim() !== path) {
-    throw new Error('Invalid API request URL');
-  }
-  const base = getBase().replace(/\/+$/, '');
-  const page = typeof window !== 'undefined' && window.location?.href
-    ? window.location.href : 'http://localhost/';
-  const boundary = new URL(base || '/', page);
-  const absolute = /^[a-z][a-z0-9+.-]*:/i.test(path);
-  const url = absolute ? path : `${base}${path.startsWith('/') ? '' : '/'}${path}`;
-  const target = new URL(url, page);
-  const prefix = boundary.pathname.replace(/\/+$/, '');
-  const insidePrefix = (pathname: string) => pathname === prefix || pathname.startsWith(`${prefix}/`);
-  const decodedPath = prefix
-    ? new URL(decodeURIComponent(target.pathname), target.origin).pathname : target.pathname;
-  if (
-    !['http:', 'https:'].includes(target.protocol)
-    || target.origin !== boundary.origin
-    || target.username || target.password
-    || boundary.username || boundary.password || boundary.search || boundary.hash
-    || (prefix && (!insidePrefix(target.pathname) || !insidePrefix(decodedPath)))
-  ) {
-    throw new Error('API request must stay on the configured server');
-  }
-  return url;
-};
-
-export const apiFetch = async (
+// that direct fetch() calls omitted the header and 401'd. `path` is the
+// server-relative path (e.g. "/v1/savings").
+export const apiFetch = (
   path: string,
   init: RequestInit = {},
 ): Promise<Response> => {
-  const url = resolveApiUrl(path);
   const headers = authHeaders(
     (init.headers as Record<string, string> | undefined) ?? {},
   );
-  return fetch(url, { ...init, headers });
+  return fetch(`${getBase()}${path}`, { ...init, headers });
 };
 
 async function tauriInvoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -392,20 +362,13 @@ export interface SpeechHealth {
   reason?: string;
 }
 
-export async function transcribeAudio(
-  audioBlob: Blob,
-  filename = 'recording.webm',
-  opts: { hotwords?: string; language?: string } = {},
-): Promise<TranscriptionResult> {
+export async function transcribeAudio(audioBlob: Blob, filename = 'recording.webm'): Promise<TranscriptionResult> {
   if (isTauri()) {
     try {
       const buffer = await audioBlob.arrayBuffer();
       return await tauriInvoke<TranscriptionResult>('transcribe_audio', {
         audioData: Array.from(new Uint8Array(buffer)),
         filename,
-        hotwords: opts.hotwords ?? null,
-        language: opts.language ?? null,
-        apiKey: getApiKey() || null,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -414,8 +377,6 @@ export async function transcribeAudio(
   }
   const formData = new FormData();
   formData.append('file', audioBlob, filename);
-  if (opts.hotwords) formData.append('hotwords', opts.hotwords);
-  if (opts.language) formData.append('language', opts.language);
   const res = await apiFetch(`/v1/speech/transcribe`, {
     method: 'POST',
     body: formData,
@@ -648,15 +609,18 @@ export async function bindAgentChannel(
   channelType: string,
   config?: Record<string, unknown>,
 ): Promise<ChannelBinding> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}/channels`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      channel_type: channelType,
-      config: config || {},
-      routing_mode: 'dedicated',
-    }),
-  });
+  const res = await fetch(
+    `${getBase()}/v1/managed-agents/${agentId}/channels`,
+    {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        channel_type: channelType,
+        config: config || {},
+        routing_mode: 'dedicated',
+      }),
+    },
+  );
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
   return res.json();
 }
@@ -665,9 +629,10 @@ export async function unbindAgentChannel(
   agentId: string,
   bindingId: string,
 ): Promise<void> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}/channels/${bindingId}`, {
-    method: 'DELETE',
-  });
+  const res = await fetch(
+    `${getBase()}/v1/managed-agents/${agentId}/channels/${bindingId}`,
+    { method: 'DELETE', headers: authHeaders() },
+  );
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
 }
 
@@ -747,10 +712,7 @@ export async function fetchTemplates(): Promise<AgentTemplate[]> {
 }
 
 export async function runManagedAgent(agentId: string): Promise<void> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}/run`, {
-    method: 'POST',
-    headers: timeZoneHeaders(),
-  });
+  const res = await apiFetch(`/v1/managed-agents/${agentId}/run`, { method: 'POST' });
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(body.detail || `Failed: ${res.status}`);
@@ -804,7 +766,7 @@ export async function sendAgentMessage(
 ): Promise<AgentMessage> {
   const res = await apiFetch(`/v1/managed-agents/${agentId}/messages`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...timeZoneHeaders() },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, mode, stream: true }),
   });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
@@ -919,7 +881,7 @@ export async function sendAgentMessage(
 export async function askAgent(agentId: string, content: string): Promise<AgentMessage> {
   const res = await apiFetch(`/v1/managed-agents/${agentId}/messages`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...timeZoneHeaders() },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, mode: 'immediate', stream: false }),
   });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
@@ -1107,7 +1069,7 @@ export interface MemoryStats {
 
 export interface MemoryConfig {
   backend: string;
-  // Set by the server when the native `openjarvis_rust` extension is missing,
+  // Set by the server when the native `shield_rust` extension is missing,
   // so the UI can show the real cause instead of a healthy-looking config.
   available?: boolean;
   detail?: string | null;
@@ -1119,7 +1081,7 @@ export interface MemoryConfig {
 
 /**
  * Extract the server's `detail` message from a failed JSON response so the UI
- * surfaces the real cause (e.g. "openjarvis_rust extension is not installed")
+ * surfaces the real cause (e.g. "shield_rust extension is not installed")
  * instead of a blanket fallback string (#502).
  */
 async function memoryErrorDetail(res: Response, fallback: string): Promise<string> {
@@ -1137,7 +1099,7 @@ export async function getMemoryStats(): Promise<MemoryStats> {
   try {
     res = await apiFetch(`/v1/memory/stats`);
   } catch {
-    throw new Error('Could not reach the OpenJarvis API. Check the server status and API URL, then retry.');
+    throw new Error('Could not reach the SHIELD API. Check the server status and API URL, then retry.');
   }
   if (!res.ok) {
     const detail = await memoryErrorDetail(res, 'Memory status request failed');
@@ -1264,3 +1226,26 @@ export async function setInferenceSource(
 export const stageInferenceSource = (
   src: InferenceSource & { apiKey?: string },
 ): Promise<void> => setInferenceSource(src, { pending: true });
+
+// -- Morning briefing --------------------------------------------------------
+
+export interface TodayBriefing {
+  text: string;
+  generated_at: string;
+  audio_available: boolean;
+}
+
+/** Today's briefing, or null when none has been generated yet today. */
+export async function fetchTodayBriefing(): Promise<TodayBriefing | null> {
+  const res = await apiFetch('/api/digest');
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Failed to load the briefing: ${res.status}`);
+  return res.json();
+}
+
+/** Briefing audio as a blob: an <audio src> could not send the API key. */
+export async function fetchBriefingAudio(signal?: AbortSignal): Promise<Blob> {
+  const res = await apiFetch('/api/digest/audio', { signal });
+  if (!res.ok) throw new Error(`Briefing audio unavailable: ${res.status}`);
+  return res.blob();
+}

@@ -3,41 +3,36 @@ requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
-name = "OpenJarvis"
+name = "SHIELD"
 dynamic = ["version"]
-description = "OpenJarvis — modular AI assistant backend with composable intelligence primitives"
+description = "SHIELD — modular AI assistant backend with composable intelligence primitives"
 readme = "README.md"
 # Upper bound: numpy 2.2.x (pinned transitively via datasets/pandas) ships no
 # cp314 Windows wheel, so under Python 3.14 uv would compile numpy from source
 # (Meson) and fail on Windows boxes without a C toolchain (#350). Cap to the
-# range that has prebuilt wheels; matches the classifiers (3.11–3.13).
-requires-python = ">=3.11,<3.14"
+# range that has prebuilt wheels; matches the classifiers (3.10–3.13).
+requires-python = ">=3.10,<3.14"
 license = {text = "Apache-2.0"}
 authors = [
-    {name = "Open Jarvis Contributors"},
+    {name = "SHIELD Contributors"},
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    # Security floors for dependencies already used by the core integrations.
-    "aiohttp>=3.14.4",
     "click>=8",
     "croniter>=2.0",
-    "datasets>=5.0.1",
+    "datasets>=4.5.0",
     "ddgs>=9.11.4",
     "httpx>=0.27",
-    "filelock>=4.2.1",
-    "fsspec>=2026.6.0",
-    "lxml>=6.1.0",
-    "multidict>=6.9.1",
     "openai>=1.30",
     "nvidia-ml-py>=12.560.30",
     "posthog>=3.0",
@@ -45,12 +40,8 @@ dependencies = [
     "psutil>=5.9",
     "python-telegram-bot>=22.8",
     "rich>=13",
-    "pygments>=2.20.0",
-    "requests>=2.33.0",
-    "urllib3>=2.8.0",
+    "tomli>=2.0; python_version < '3.11'",
     "tomlkit>=0.12",
-    # IANA time-zone fallback for Windows and minimal container images.
-    "tzdata>=2025.3",
     "websockets>=15.0.1",
 ]
 
@@ -66,8 +57,8 @@ dev = [
     "pre-commit>=3.0",
 ]
 inference-mlx = ["mlx-lm>=0.31.1; sys_platform == 'darwin'"]
-# 0.32 fixes the 0.31 security advisories while retaining the PyTorch 2.13 stack.
-inference-vllm = ["vllm>=0.32.0"]
+# Keep dependency refreshes from downgrading the validated inference stack.
+inference-vllm = ["vllm>=0.30.0"]
 inference-cloud = [
     "openai>=1.30",
     "anthropic>=0.30",
@@ -77,7 +68,7 @@ inference-google = [
 ]
 # Exact security pin covering the LiteLLM command-injection advisories.
 # Avoid 1.82.7/1.82.8, which were affected by the March supply-chain incident.
-inference-litellm = ["litellm==1.109.1"]
+inference-litellm = ["litellm==1.104.2"]
 inference-gemma = ["pygemma>=0.1.3"]
 tools-search = [
     "tavily-python>=0.3",
@@ -99,6 +90,8 @@ server = [
     "uvicorn>=0.30",
     "pydantic>=2.0",
     "python-multipart>=0.0.9",
+    # Calendar on macOS 14+ is read through EventKit.
+    "pyobjc-framework-EventKit>=10; sys_platform == 'darwin'",
 ]
 desktop = [
     "fastapi>=0.110",
@@ -108,6 +101,8 @@ desktop = [
     "faster-whisper>=1.0",
     # faster-whisper 1.2.1 passes metadata_errors to av.open(), which PyAV 19 removed (#1077).
     "av>=11,<19",
+    # 1.24.x declares Python 3.10 support but publishes no cp310 wheels (#917).
+    "onnxruntime<1.24; python_version < '3.11'",
     # 1.24+ dropped macOS x86_64 wheels (arm64-only from 1.24.0 on), leaving
     # Intel Macs with no installable wheel; 1.23.2 is the last universal one.
     "onnxruntime<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'",
@@ -146,7 +141,7 @@ energy-all = [
     "zeus-apple-silicon>=1.1.0; sys_platform == 'darwin'",
 ]
 orchestrator-training = ["torch>=2.0", "transformers>=4.40"]
-learning-dspy = ["dspy>=3.5.0"]
+learning-dspy = ["dspy>=2.6"]
 learning-gepa = ["gepa>=0.1"]
 channel-telegram = ["python-telegram-bot>=21.0"]
 channel-discord = ["discord.py>=2.3"]
@@ -183,6 +178,8 @@ speech = [
     "faster-whisper>=1.0",
     # faster-whisper 1.2.1 passes metadata_errors to av.open(), which PyAV 19 removed (#1077).
     "av>=11,<19",
+    # Keep the pip-visible speech extra installable on supported Python 3.10.
+    "onnxruntime<1.24; python_version < '3.11'",
     # Same Intel Mac floor as the desktop extra above.
     "onnxruntime<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "numpy>=1.24",
@@ -195,7 +192,7 @@ eval-sheets = ["gspread>=6.0", "google-auth>=2.0"]
 mining-pearl-cpu = [
     # Pearl Python packages (py-pearl-mining, miner-base, pearl-gateway) are
     # not on PyPI yet. They are installed at first `mine init` via the
-    # build-from-pin path in src/openjarvis/mining/_install.py:build_from_pin().
+    # build-from-pin path in src/shield/mining/_install.py:build_from_pin().
     # When Pearl publishes wheels, replace the line below with version pins.
     #
     # The extra remains as a feature-flag namespace so users can run
@@ -212,14 +209,14 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/open-jarvis/OpenJarvis"
-Documentation = "https://open-jarvis.github.io/OpenJarvis/"
-Repository = "https://github.com/open-jarvis/OpenJarvis"
-Issues = "https://github.com/open-jarvis/OpenJarvis/issues"
+Homepage = "https://github.com/avinash-accenture/SHIELD"
+Documentation = "https://github.com/avinash-accenture/SHIELD/"
+Repository = "https://github.com/avinash-accenture/SHIELD"
+Issues = "https://github.com/avinash-accenture/SHIELD/issues"
 
 [project.scripts]
-jarvis = "openjarvis.cli:main"
-openjarvis-eval = "openjarvis.evals.cli:main"
+shield = "shield.cli:main"
+shield-eval = "shield.evals.cli:main"
 
 # Version is derived from git tags by hatch-vcs (see #526). For source/editable
 # checkouts this yields the true `git describe` version (e.g. 1.0.3.dev109+g<sha>)
@@ -241,12 +238,12 @@ git_describe_command = [
 ]
 # Builds without a git checkout (e.g. the `COPY src/ src/` Docker stages, which
 # never include .git) can't run `git describe`. Without a fallback that would
-# hard-fail the build. Mirror the runtime sentinel in src/openjarvis/__init__.py.
+# hard-fail the build. Mirror the runtime sentinel in src/shield/__init__.py.
 # Such builds can inject the real version via SETUPTOOLS_SCM_PRETEND_VERSION.
 fallback_version = "0.0.0+unknown"
 
 [tool.uv.sources]
-openjarvis-rust = { path = "rust/crates/openjarvis-python" }
+shield-rust = { path = "rust/crates/shield-python" }
 
 [tool.hatch.build.targets.sdist]
 # Tauri release bundles carry these executables; Python source distributions
@@ -257,24 +254,21 @@ exclude = [
 ]
 # The publishing workflow builds this UI before packaging. Keep its generated
 # files even though the directory is intentionally ignored by Git.
-artifacts = ["/src/openjarvis/server/static/**"]
+artifacts = ["/src/shield/server/static/**"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/openjarvis"]
-artifacts = ["/src/openjarvis/server/static/**"]
+packages = ["src/shield"]
+artifacts = ["/src/shield/server/static/**"]
 exclude = [
-    "/src/openjarvis/agents/claude_code_runner",
+    "/src/shield/agents/claude_code_runner",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]
-"src/openjarvis/agents/claude_code_runner/index.mjs" = "_node_modules/claude_code_runner/index.mjs"
-"src/openjarvis/agents/claude_code_runner/package.json" = "_node_modules/claude_code_runner/package.json"
-"src/openjarvis/channels/whatsapp_baileys_bridge" = "_node_modules/whatsapp_baileys_bridge"
+"src/shield/agents/claude_code_runner/index.mjs" = "_node_modules/claude_code_runner/index.mjs"
+"src/shield/agents/claude_code_runner/package.json" = "_node_modules/claude_code_runner/package.json"
+"src/shield/channels/whatsapp_baileys_bridge" = "_node_modules/whatsapp_baileys_bridge"
 "scripts/install" = "_install_scripts"
 "deploy/windows" = "_deploy/windows"
-# Starter presets for `jarvis init --preset` live outside the package in the
-# source tree; bundle a copy so installed wheels can find them.
-"configs/openjarvis/examples" = "openjarvis/presets"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -301,27 +295,27 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "W"]
 
 [tool.ruff.lint.per-file-ignores]
-"src/openjarvis/evals/datasets/*.py" = ["E501"]
-"src/openjarvis/evals/scorers/*.py" = ["E501"]
+"src/shield/evals/datasets/*.py" = ["E501"]
+"src/shield/evals/scorers/*.py" = ["E501"]
 # hybrid/ is research code with long prompt strings and paradigm-specific
 # config dicts — same relaxation as evals research code above. The ``**`` glob
 # also covers subpackages (e.g. hybrid/skillorchestra/), which the prior
 # ``hybrid/*.py`` glob missed.
-"src/openjarvis/agents/hybrid/**/*.py" = ["E501"]
+"src/shield/agents/hybrid/**/*.py" = ["E501"]
 # research_loop.py carries long prompt strings too (documented in CLAUDE.md);
 # the ignore was missing here.
-"src/openjarvis/agents/research_loop.py" = ["E501"]
+"src/shield/agents/research_loop.py" = ["E501"]
 
 [dependency-groups]
 dev = [
     "maturin>=1.12.6",
 ]
-# openjarvis_rust is the native PyO3 extension, built from the local Rust
+# shield_rust is the native PyO3 extension, built from the local Rust
 # workspace. It lives in a uv dependency group (PEP 735) — not the published
 # `desktop` extra — so `uv sync --group desktop-native` builds it from source
-# for the desktop app, while `pip install openjarvis[desktop]` from PyPI does
-# NOT try to resolve openjarvis-rust from PyPI, where it isn't published
+# for the desktop app, while `pip install shield[desktop]` from PyPI does
+# NOT try to resolve shield-rust from PyPI, where it isn't published
 # (dependency groups are excluded from wheel metadata). See #584 / #615.
 desktop-native = [
-    "openjarvis-rust",
+    "shield-rust",
 ]

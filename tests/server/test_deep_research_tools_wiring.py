@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,12 +16,12 @@ try:
 except ImportError:
     HAS_FASTAPI = False
 
-from openjarvis.connectors.store import KnowledgeStore
-from openjarvis.core.events import EventBus
-from openjarvis.core.registry import ToolRegistry
-from openjarvis.core.types import Role, ToolResult
-from openjarvis.security.capabilities import CapabilityPolicy
-from openjarvis.tools._stubs import BaseTool, ToolSpec
+from shield.connectors.store import KnowledgeStore
+from shield.core.events import EventBus
+from shield.core.registry import ToolRegistry
+from shield.core.types import Role, ToolResult
+from shield.security.capabilities import CapabilityPolicy
+from shield.tools._stubs import BaseTool, ToolSpec
 
 
 class _ConfiguredResearchProbe(BaseTool):
@@ -115,7 +114,7 @@ def test_deep_research_agent_gets_tools(tmp_path: Path) -> None:
     store = KnowledgeStore(str(db_path))
     store.store("test content", source="test", doc_type="note")
 
-    from openjarvis.server.agent_manager_routes import _build_deep_research_tools
+    from shield.server.agent_manager_routes import _build_deep_research_tools
 
     tools = _build_deep_research_tools(
         engine=MagicMock(),
@@ -135,7 +134,7 @@ def test_deep_research_agent_gets_tools(tmp_path: Path) -> None:
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
 def test_deep_research_tools_returns_empty_when_no_db() -> None:
     """When knowledge.db doesn't exist, returns empty list."""
-    from openjarvis.server.agent_manager_routes import _build_deep_research_tools
+    from shield.server.agent_manager_routes import _build_deep_research_tools
 
     tools = _build_deep_research_tools(
         engine=MagicMock(),
@@ -161,7 +160,7 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
 ) -> None:
     """Configured and MCP tools reach Deep Research with or without its DB."""
 
-    from openjarvis.server import agent_manager_routes as routes
+    from shield.server import agent_manager_routes as routes
 
     start_worker = MagicMock(wraps=routes._start_managed_worker)
     monkeypatch.setattr(routes, "_start_managed_worker", start_worker)
@@ -265,13 +264,6 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
     assert start_worker.call_args.kwargs["name"].startswith(
         "managed-agent-deep-research-"
     )
-    # The worker queues DONE before its finally block unregisters it. Let the
-    # event loop settle that notification while joining the owned worker; an
-    # actual leaked worker still fails the empty-tracking assertion below.
-    with app_state._managed_worker_lock:
-        workers = tuple(app_state._managed_workers)
-    for worker in workers:
-        await asyncio.to_thread(worker.join, timeout=2)
     assert app_state._managed_workers == set()
 
     manager.store_agent_response.assert_called_once()
@@ -297,9 +289,9 @@ async def test_disconnected_research_stream_keeps_tick_until_worker_finishes(
     import asyncio
     import threading
 
-    from openjarvis.agents._stubs import AgentResult
-    from openjarvis.agents.manager import AgentManager
-    from openjarvis.server import agent_manager_routes as routes
+    from shield.agents._stubs import AgentResult
+    from shield.agents.manager import AgentManager
+    from shield.server import agent_manager_routes as routes
 
     started = threading.Event()
     release = threading.Event()
@@ -319,7 +311,7 @@ async def test_disconnected_research_stream_keeps_tick_until_worker_finishes(
 
     monkeypatch.setattr(routes, "resolve_agent_tools", lambda *args, **kwargs: toolkit)
     monkeypatch.setattr(
-        "openjarvis.agents.deep_research.DeepResearchAgent",
+        "shield.agents.deep_research.DeepResearchAgent",
         BlockedResearchAgent,
     )
     manager = AgentManager(str(tmp_path / "agents.db"))

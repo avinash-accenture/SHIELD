@@ -2,9 +2,9 @@
 
 from unittest.mock import MagicMock
 
-from openjarvis.evals.core.types import EvalRecord
-from openjarvis.evals.datasets.ama_bench import AMABenchDataset
-from openjarvis.evals.scorers.ama_bench_judge import (
+from shield.evals.core.types import EvalRecord
+from shield.evals.datasets.ama_bench import AMABenchDataset
+from shield.evals.scorers.ama_bench_judge import (
     AMABenchScorer,
     _compute_token_f1,
     _parse_judge_label,
@@ -90,13 +90,77 @@ class TestAMABenchDataset:
         assert len(result) <= 1000
 
     def test_question_types_mapped(self) -> None:
-        from openjarvis.evals.datasets.ama_bench import _QUESTION_TYPE_TO_SUBJECT
+        from shield.evals.datasets.ama_bench import _QUESTION_TYPE_TO_SUBJECT
 
         assert _QUESTION_TYPE_TO_SUBJECT["A"] == "recall"
         assert _QUESTION_TYPE_TO_SUBJECT["B"] == "causal_inference"
         assert _QUESTION_TYPE_TO_SUBJECT["C"] == "state_updating"
         assert _QUESTION_TYPE_TO_SUBJECT["D"] == "state_abstraction"
 
+    def test_load_uses_indexed_access(self) -> None:
+        import random
+
+        class FakeDataset:
+            def __init__(self, rows):
+                self.rows = rows
+                self.accessed = []
+
+            def __len__(self):
+                return len(self.rows)
+
+            def __getitem__(self, index):
+                self.accessed.append(index)
+                return self.rows[index]
+
+            def to_list(self):
+                raise AssertionError("load() must not call to_list()")
+
+        rows = [
+            {
+                "episode_id": f"episode-{i}",
+                "task": f"Task {i}",
+                "trajectory": [],
+                "qa_pairs": [
+                    {
+                        "question": f"Question {i}-1",
+                        "answer": "Answer 1",
+                        "question_uuid": f"q-{i}-1",
+                        "type": "A",
+                    },
+                    {
+                        "question": f"Question {i}-2",
+                        "answer": "Answer 2",
+                        "question_uuid": f"q-{i}-2",
+                        "type": "B",
+                    },
+                ],
+            }
+            for i in range(5)
+        ]
+
+        dataset = FakeDataset(rows)
+        ds = AMABenchDataset()
+        ds._load_from_hf = lambda split: dataset
+
+        expected_indices = list(range(len(rows)))
+        random.Random(42).shuffle(expected_indices)
+        expected_indices = expected_indices[:2]
+
+        ds.load(seed=42, max_samples=2)
+
+        assert dataset.accessed == expected_indices
+        assert len(list(ds.iter_episodes())) == 2
+        assert ds.size() == 4
+
+        actual_episode_ids = [
+            episode[0].metadata["episode_id"]
+            for episode in ds.iter_episodes()
+        ]
+        expected_episode_ids = [
+            rows[i]["episode_id"] for i in expected_indices
+        ]
+
+        assert actual_episode_ids == expected_episode_ids
 
 def _mock_backend() -> MagicMock:
     backend = MagicMock()
@@ -214,18 +278,18 @@ class TestTokenF1:
 
 class TestAMABenchCLI:
     def test_in_benchmarks_dict(self) -> None:
-        from openjarvis.evals.cli import BENCHMARKS
+        from shield.evals.cli import BENCHMARKS
 
         assert "ama-bench" in BENCHMARKS
 
     def test_build_dataset(self) -> None:
-        from openjarvis.evals.cli import _build_dataset
+        from shield.evals.cli import _build_dataset
 
         ds = _build_dataset("ama-bench")
         assert ds.dataset_id == "ama-bench"
 
     def test_build_scorer(self) -> None:
-        from openjarvis.evals.cli import _build_scorer
+        from shield.evals.cli import _build_scorer
 
         s = _build_scorer("ama-bench", _mock_backend(), "test-model")
         assert s.scorer_id == "ama-bench"

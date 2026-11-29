@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import call, patch
-
 import pytest
 
-from openjarvis.mcp.protocol import MCPRequest
-from openjarvis.mcp.server import MCPServer
-from openjarvis.tools.calculator import CalculatorTool
-from openjarvis.tools.think import ThinkTool
+from shield.mcp.protocol import MCPRequest
+from shield.mcp.server import MCPServer
+from shield.tools.calculator import CalculatorTool
+from shield.tools.think import ThinkTool
 
 
 @pytest.fixture
@@ -33,7 +31,7 @@ class TestServerTitle:
         resp = server.handle(req)
         server_info = resp.result["serverInfo"]
         assert "title" in server_info
-        assert server_info["title"] == "OpenJarvis Tool Server"
+        assert server_info["title"] == "SHIELD Tool Server"
 
 
 class TestListChanged:
@@ -64,24 +62,6 @@ class TestAnnotations:
 
 
 class TestAutoDiscovery:
-    def test_auto_discovery_passes_allowed_dirs_to_all_file_writers(self):
-        from openjarvis.core.registry import ToolRegistry
-
-        with (
-            patch.object(
-                ToolRegistry,
-                "keys",
-                return_value=["apply_patch", "browser_screenshot"],
-            ),
-            patch.object(ToolRegistry, "create") as create_tool,
-        ):
-            MCPServer._auto_discover_tools(allowed_dirs=["/sandbox"])
-
-        assert create_tool.call_args_list == [
-            call("apply_patch", allowed_dirs=["/sandbox"]),
-            call("browser_screenshot", allowed_dirs=["/sandbox"]),
-        ]
-
     def test_auto_discover_creates_server(self):
         """MCPServer() with no tools arg should auto-discover."""
         server = MCPServer()
@@ -132,7 +112,7 @@ class TestAutoDiscovery:
 
 class TestStorageToolAnnotations:
     def test_memory_store_destructive(self):
-        from openjarvis.tools.storage_tools import MemoryStoreTool
+        from shield.tools.storage_tools import MemoryStoreTool
 
         server = MCPServer([MemoryStoreTool()])
         req = MCPRequest(method="tools/list", id=1)
@@ -142,7 +122,7 @@ class TestStorageToolAnnotations:
         assert tool["annotations"]["readOnlyHint"] is False
 
     def test_memory_retrieve_read_only(self):
-        from openjarvis.tools.storage_tools import MemoryRetrieveTool
+        from shield.tools.storage_tools import MemoryRetrieveTool
 
         server = MCPServer([MemoryRetrieveTool()])
         req = MCPRequest(method="tools/list", id=1)

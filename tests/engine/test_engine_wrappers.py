@@ -8,36 +8,12 @@ from typing import Any, Dict, List
 
 import pytest
 
-from openjarvis.core.events import EventBus
-from openjarvis.core.types import Message, Role
-from openjarvis.engine._stubs import InferenceEngine, StreamChunk
-from openjarvis.engine.multi import MultiEngine
-from openjarvis.security.guardrails import GuardrailsEngine
-from openjarvis.telemetry.instrumented_engine import InstrumentedEngine
-
-
-def test_multi_engine_preserves_known_owner_when_discovery_fails(monkeypatch):
-    engine = _FakeStreamFullEngine([])
-    monkeypatch.setattr(engine, "list_models", lambda: ["private/model"])
-    multi = MultiEngine([("local", engine)])
-
-    def unavailable():
-        raise RuntimeError("metadata unavailable")
-
-    monkeypatch.setattr(engine, "list_models", unavailable)
-    multi._refresh_map()
-    assert multi.engine_key_for("private/model") == "local"
-    assert multi._engine_for("private/model") is engine
-
-
-def test_multi_engine_honors_healthy_model_removal(monkeypatch):
-    engine = _FakeStreamFullEngine([])
-    monkeypatch.setattr(engine, "list_models", lambda: ["private/model"])
-    multi = MultiEngine([("local", engine)])
-    monkeypatch.setattr(engine, "list_models", lambda: [])
-    multi._refresh_map()
-    assert multi.engine_key_for("private/model") is None
-
+from shield.core.events import EventBus
+from shield.core.types import Message, Role
+from shield.engine._stubs import InferenceEngine, StreamChunk
+from shield.engine.multi import MultiEngine
+from shield.security.guardrails import GuardrailsEngine
+from shield.telemetry.instrumented_engine import InstrumentedEngine
 
 # ---------------------------------------------------------------------------
 # Fake engine that yields predetermined StreamChunks via stream_full

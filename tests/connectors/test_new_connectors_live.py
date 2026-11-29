@@ -9,15 +9,17 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from openjarvis.connectors._stubs import Document
+from shield.connectors._stubs import Document
 
 
 @pytest.mark.cloud
 class TestOuraLive:
     def test_sync_returns_documents(self):
-        from openjarvis.connectors.oura import OuraConnector
+        from shield.connectors.oura import OuraConnector
 
         conn = OuraConnector()  # Uses default token path
+        if not conn.is_connected():
+            pytest.skip("Connector credentials are not configured")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=1)))
         assert len(docs) > 0
         assert all(isinstance(d, Document) for d in docs)
@@ -27,9 +29,11 @@ class TestOuraLive:
 @pytest.mark.cloud
 class TestStravaLive:
     def test_sync_returns_documents(self):
-        from openjarvis.connectors.strava import StravaConnector
+        from shield.connectors.strava import StravaConnector
 
         conn = StravaConnector()
+        if not conn.is_connected():
+            pytest.skip("Connector credentials are not configured")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=7)))
         assert all(isinstance(d, Document) for d in docs)
         assert all(d.source == "strava" for d in docs)
@@ -38,9 +42,11 @@ class TestStravaLive:
 @pytest.mark.cloud
 class TestSpotifyLive:
     def test_sync_returns_documents(self):
-        from openjarvis.connectors.spotify import SpotifyConnector
+        from shield.connectors.spotify import SpotifyConnector
 
         conn = SpotifyConnector()
+        if not conn.is_connected():
+            pytest.skip("Connector credentials are not configured")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=1)))
         assert all(isinstance(d, Document) for d in docs)
         assert all(d.source == "spotify" for d in docs)
@@ -49,9 +55,11 @@ class TestSpotifyLive:
 @pytest.mark.cloud
 class TestGoogleTasksLive:
     def test_sync_returns_documents(self):
-        from openjarvis.connectors.google_tasks import GoogleTasksConnector
+        from shield.connectors.google_tasks import GoogleTasksConnector
 
         conn = GoogleTasksConnector()
+        if not conn.is_connected():
+            pytest.skip("Connector credentials are not configured")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=7)))
         assert all(isinstance(d, Document) for d in docs)
         assert all(d.source == "google_tasks" for d in docs)

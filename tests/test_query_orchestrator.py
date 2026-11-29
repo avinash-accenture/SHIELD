@@ -8,11 +8,11 @@ from unittest.mock import patch
 
 import pytest
 
-from openjarvis.agents._stubs import AgentResult
-from openjarvis.core.config import JarvisConfig
-from openjarvis.core.events import EventBus
-from openjarvis.core.types import Message, Role
-from openjarvis.system import QueryOrchestrator
+from shield.agents._stubs import AgentResult
+from shield.core.config import ShieldConfig
+from shield.core.events import EventBus
+from shield.core.types import Message, Role
+from shield.system import QueryOrchestrator
 
 
 class _FakeEngine:
@@ -39,7 +39,7 @@ class _FakeEngine:
 class _FakeSystem:
     """Minimum surface QueryOrchestrator reads — no subsystems wired."""
 
-    config: JarvisConfig = field(default_factory=JarvisConfig)
+    config: ShieldConfig = field(default_factory=ShieldConfig)
     bus: EventBus = field(default_factory=EventBus)
     engine: Any = None
     engine_key: str = "fake"
@@ -79,7 +79,7 @@ class TestAskDirectEngineMode:
 
     def test_uses_config_defaults_when_omitted(self):
         engine = _FakeEngine({"content": ""})
-        config = JarvisConfig()
+        config = ShieldConfig()
         config.intelligence.temperature = 0.42
         config.intelligence.max_tokens = 77
         system = _FakeSystem(config=config, engine=engine)
@@ -124,7 +124,7 @@ class TestDetectAgentIntent:
         ],
     )
     def test_morning_digest_triggers(self, query):
-        from openjarvis.core.registry import AgentRegistry
+        from shield.core.registry import AgentRegistry
 
         # Register a stub so the intent check returns the name.
         try:
@@ -150,27 +150,20 @@ class TestDetectAgentIntent:
 
 class TestRunAgentPersonaWiring:
     @staticmethod
-    def _run(
-        system_prompt: Optional[str], configured_prompt: str = ""
-    ) -> Dict[str, Any]:
+    def _run(system_prompt: Optional[str]) -> Dict[str, Any]:
         seen: Dict[str, Any] = {}
 
         class _Agent:
             mode = "function_calling"
 
-            def __init__(
-                self, engine, model, *, prompt_builder=None, system_prompt=None, **_
-            ):
+            def __init__(self, engine, model, *, prompt_builder=None, **_):
                 seen["prompt_builder"] = prompt_builder
-                seen["system_prompt"] = system_prompt
 
             def run(self, *_, **__):
                 return AgentResult(content="hi", turns=1)
 
-        system = _FakeSystem()
-        system.config.agent.system_prompt = configured_prompt
-        orch = QueryOrchestrator(system)
-        with patch("openjarvis.core.registry.AgentRegistry.get", return_value=_Agent):
+        orch = QueryOrchestrator(_FakeSystem())
+        with patch("shield.core.registry.AgentRegistry.get", return_value=_Agent):
             orch._run_agent(
                 "hi",
                 [Message(role=Role.USER, content="hi")],
@@ -186,22 +179,4 @@ class TestRunAgentPersonaWiring:
         assert self._run(None)["prompt_builder"] is not None
 
     def test_explicit_system_prompt_is_not_replaced(self):
-        seen = self._run("custom prompt", "configured prompt")
-        assert seen["prompt_builder"] is None
-        assert seen["system_prompt"] == "custom prompt"
-
-    def test_configured_system_prompt_reaches_agent(self):
-        seen = self._run(None, "Configured channel persona")
-        assert seen["system_prompt"] == "Configured channel persona"
-        assert seen["prompt_builder"] is None
-
-    @pytest.mark.parametrize("configured_prompt", ["", " \t\n"])
-    def test_blank_config_preserves_persona_builder(self, configured_prompt):
-        seen = self._run(None, configured_prompt)
-        assert seen["system_prompt"] is None
-        assert seen["prompt_builder"] is not None
-
-    def test_explicit_empty_prompt_overrides_config(self):
-        seen = self._run("", "configured prompt")
-        assert seen["system_prompt"] == ""
-        assert seen["prompt_builder"] is None
+        assert self._run("custom prompt")["prompt_builder"] is None

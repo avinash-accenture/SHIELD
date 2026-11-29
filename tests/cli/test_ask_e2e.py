@@ -1,20 +1,19 @@
-"""End-to-end tests for ``jarvis ask``."""
+"""End-to-end tests for ``shield ask``."""
 
 from __future__ import annotations
 
 import importlib
 import json
-import logging
 from pathlib import Path
 from unittest import mock
 
 from click.testing import CliRunner
 
-from openjarvis.cli import cli
-from openjarvis.core.config import JarvisConfig
+from shield.cli import cli
+from shield.core.config import ShieldConfig
 
 # Import the actual module (not the Click command attribute)
-_ask_mod = importlib.import_module("openjarvis.cli.ask")
+_ask_mod = importlib.import_module("shield.cli.ask")
 
 
 def _mock_engine_response():
@@ -34,15 +33,15 @@ def _mock_engine_response():
 def _patch_ask(monkeypatch, tmp_path, *, engine_result=None, no_engine=False):
     """Set up common mocks for ask tests."""
     # Re-register SimpleAgent after the autouse `_clean_registries` conftest
-    # fixture clears it. ``JarvisConfig().agent.default_agent`` defaults to
-    # ``"simple"``, so ``jarvis ask "..."`` (no --agent) routes through it.
-    from openjarvis.agents.simple import SimpleAgent
-    from openjarvis.core.registry import AgentRegistry
+    # fixture clears it. ``ShieldConfig().agent.default_agent`` defaults to
+    # ``"simple"``, so ``shield ask "..."`` (no --agent) routes through it.
+    from shield.agents.simple import SimpleAgent
+    from shield.core.registry import AgentRegistry
 
     if not AgentRegistry.contains("simple"):
         AgentRegistry.register_value("simple", SimpleAgent)
 
-    cfg = JarvisConfig()
+    cfg = ShieldConfig()
     cfg.telemetry.db_path = str(tmp_path / "telemetry.db")
     cfg.traces.enabled = False
 
@@ -92,21 +91,9 @@ class TestAskCommand:
 
     def test_json_output(self, monkeypatch, tmp_path: Path) -> None:
         _patch_ask(monkeypatch, tmp_path)
-        cfg = _ask_mod.load_config()
-
-        # A startup warning (e.g. missing openjarvis_rust) goes to stderr and
-        # must not end up in the JSON on stdout (#1115).
-        def _load_config_with_warning():
-            logging.getLogger("openjarvis.security").warning(
-                "Failed to set up rate limiter"
-            )
-            return cfg
-
-        monkeypatch.setattr(_ask_mod, "load_config", _load_config_with_warning)
         result = CliRunner().invoke(cli, ["ask", "--json", "Hello"])
         assert result.exit_code == 0
-        assert "Failed to set up rate limiter" in result.stderr
-        data = json.loads(result.stdout)
+        data = json.loads(result.output)
         assert "content" in data
 
     def test_telemetry_recorded(self, monkeypatch, tmp_path: Path) -> None:

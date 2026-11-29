@@ -13,7 +13,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useAppStore } from '../../lib/store';
-import { getBase, authHeaders } from '../../lib/api';
+import { authHeaders, getBase } from '../../lib/api';
 
 interface EnergyData {
   total_energy_j?: number;
@@ -257,7 +257,7 @@ export function SystemPanel() {
           </button>
 
           <a
-            href="https://open-jarvis.github.io/OpenJarvis/leaderboard"
+            href="https://github.com/avinash-accenture/SHIELD/leaderboard"
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 mt-1.5 px-3 py-1.5 text-[11px] rounded-lg transition-colors"

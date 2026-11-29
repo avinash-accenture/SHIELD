@@ -10,9 +10,9 @@ import os
 
 import pytest
 
-from openjarvis.core.registry import EngineRegistry
-from openjarvis.core.types import Message, Role
-from openjarvis.engine.cloud import _ATLASCLOUD_POPULAR, CloudEngine
+from shield.core.registry import EngineRegistry
+from shield.core.types import Message, Role
+from shield.engine.cloud import _ATLASCLOUD_POPULAR, CloudEngine
 
 _ATLASCLOUD_KEY = os.environ.get("ATLASCLOUD_API_KEY", "")
 _skip_no_key = pytest.mark.skipif(
@@ -94,7 +94,7 @@ class TestAtlasCloudIntegration:
             ],
         )
         assert result["tool_calls"], "Expected the model to call get_weather"
-        assert result["tool_calls"][0]["name"] == "get_weather"
+        assert result["tool_calls"][0]["function"]["name"] == "get_weather"
 
     def test_health_and_list_models(self, engine: CloudEngine) -> None:
         assert engine.health() is True

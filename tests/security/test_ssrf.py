@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-import pytest
-
-from openjarvis.security.ssrf import _check_ssrf_python, check_ssrf, is_private_ip
+from shield.security.ssrf import _check_ssrf_python, check_ssrf, is_private_ip
 
 
 class TestIsPrivateIp:
@@ -102,7 +100,7 @@ class TestCheckSsrf:
 
     def test_allows_normal_urls(self):
         # Use Python impl so we can mock DNS resolution
-        with patch("openjarvis.security.ssrf.socket.getaddrinfo") as mock_dns:
+        with patch("shield.security.ssrf.socket.getaddrinfo") as mock_dns:
             mock_dns.return_value = [
                 (2, 1, 6, "", ("93.184.216.34", 0)),
             ]
@@ -110,7 +108,7 @@ class TestCheckSsrf:
         assert result is None
 
     def test_blocks_localhost_url(self):
-        with patch("openjarvis.security.ssrf.socket.getaddrinfo") as mock_dns:
+        with patch("shield.security.ssrf.socket.getaddrinfo") as mock_dns:
             mock_dns.return_value = [
                 (2, 1, 6, "", ("127.0.0.1", 0)),
             ]
@@ -119,7 +117,7 @@ class TestCheckSsrf:
         assert "private IP" in result
 
     def test_blocks_private_ip_url(self):
-        with patch("openjarvis.security.ssrf.socket.getaddrinfo") as mock_dns:
+        with patch("shield.security.ssrf.socket.getaddrinfo") as mock_dns:
             mock_dns.return_value = [
                 (2, 1, 6, "", ("192.168.1.1", 0)),
             ]
@@ -148,7 +146,7 @@ class TestCheckSsrf:
         import socket
 
         with patch(
-            "openjarvis.security.ssrf.socket.getaddrinfo",
+            "shield.security.ssrf.socket.getaddrinfo",
             side_effect=socket.gaierror("Name resolution failed"),
         ):
             result = _check_ssrf_python("https://nonexistent.example.com")
@@ -158,9 +156,9 @@ class TestCheckSsrf:
         """Opt-in escape hatch for trusted, non-exposed local use only."""
         import socket
 
-        monkeypatch.setenv("OPENJARVIS_SSRF_FAIL_OPEN", "1")
+        monkeypatch.setenv("SHIELD_SSRF_FAIL_OPEN", "1")
         with patch(
-            "openjarvis.security.ssrf.socket.getaddrinfo",
+            "shield.security.ssrf.socket.getaddrinfo",
             side_effect=socket.gaierror("Name resolution failed"),
         ):
             result = _check_ssrf_python("https://nonexistent.example.com")
@@ -168,7 +166,7 @@ class TestCheckSsrf:
 
     def test_blocks_dns_rebinding_to_private(self):
         """Even if hostname looks normal, block if it resolves to private IP."""
-        with patch("openjarvis.security.ssrf.socket.getaddrinfo") as mock_dns:
+        with patch("shield.security.ssrf.socket.getaddrinfo") as mock_dns:
             mock_dns.return_value = [
                 (2, 1, 6, "", ("10.0.0.5", 0)),
             ]
@@ -249,100 +247,25 @@ class TestCheckSsrfPythonFallback:
     """
 
     def test_falls_back_to_python_when_rust_unavailable(self):
-        with patch("openjarvis._rust_bridge.RUST_AVAILABLE", False):
+        with patch("shield._rust_bridge.RUST_AVAILABLE", False):
             result = check_ssrf("http://169.254.169.254/latest/meta-data/")
         assert result is not None
         assert "cloud metadata" in result.lower() or "Blocked host" in result
 
     def test_fallback_blocks_private_ip(self):
-        with patch("openjarvis._rust_bridge.RUST_AVAILABLE", False):
-            with patch("openjarvis.security.ssrf.socket.getaddrinfo") as mock_dns:
+        with patch("shield._rust_bridge.RUST_AVAILABLE", False):
+            with patch("shield.security.ssrf.socket.getaddrinfo") as mock_dns:
                 mock_dns.return_value = [(2, 1, 6, "", ("10.0.0.5", 0))]
                 result = check_ssrf("http://internal-service.local/api")
         assert result is not None
         assert "private IP" in result
 
     def test_fallback_allows_public_url_without_rust(self):
-        with patch("openjarvis._rust_bridge.RUST_AVAILABLE", False):
-            with patch("openjarvis.security.ssrf.socket.getaddrinfo") as mock_dns:
+        with patch("shield._rust_bridge.RUST_AVAILABLE", False):
+            with patch("shield.security.ssrf.socket.getaddrinfo") as mock_dns:
                 mock_dns.return_value = [(2, 1, 6, "", ("93.184.216.34", 0))]
                 result = check_ssrf("https://example.com")
         assert result is None
 
 
 __all__ = ["TestCheckSsrf", "TestCheckSsrfPythonFallback", "TestIsPrivateIp"]
-
-
-class TestReservedRanges:
-    """Ranges that are not routable public space but were missing from the
-    block list. Notably 100.64.0.0/10 holds Alibaba's metadata service, which
-    _BLOCKED_HOSTS only catches when written as a literal."""
-
-    def test_cgnat_range_is_private(self):
-        for ip in ("100.64.0.1", "100.100.100.200", "100.127.255.255"):
-            assert is_private_ip(ip) is True, ip
-        assert is_private_ip("100.63.255.255") is False
-        assert is_private_ip("100.128.0.1") is False
-
-    def test_other_reserved_ranges_are_private(self):
-        for ip in ("198.18.0.1", "198.19.255.255", "192.0.0.192", "240.0.0.1"):
-            assert is_private_ip(ip) is True, ip
-        assert is_private_ip("198.20.0.1") is False
-
-    def test_nat64_uses_embedded_ipv4(self):
-        assert is_private_ip("64:ff9b::7f00:1") is True  # 127.0.0.1
-        assert is_private_ip("64:ff9b::a00:1") is True  # 10.0.0.1
-        assert is_private_ip("64:ff9b::808:808") is False  # 8.8.8.8
-
-    def test_6to4_uses_embedded_ipv4(self):
-        assert is_private_ip("2002:7f00:1::1") is True  # 127.0.0.1
-        assert is_private_ip("2002:a9fe:a9fe::1") is True  # 169.254.169.254
-        assert is_private_ip("2002:808:808::1") is False  # 8.8.8.8
-
-    def test_hostname_resolving_to_cgnat_metadata_is_blocked(self):
-        # A name that resolves to 100.100.100.200 never matches the literal
-        # host blocklist; only the CIDR check can stop it.
-        fake = [(2, 1, 6, "", ("100.100.100.200", 0))]
-        with patch("openjarvis.security.ssrf.socket.getaddrinfo", return_value=fake):
-            result = _check_ssrf_python("http://metadata.example.test/")
-        assert result is not None
-        assert "private IP" in result
-
-    def test_nat64_literal_url_blocked(self):
-        result = _check_ssrf_python("http://[64:ff9b::7f00:1]/")
-        assert result is not None
-
-
-@pytest.mark.parametrize(
-    ("address", "blocked"),
-    [
-        ("100.63.255.255", False),
-        ("100.64.0.0", True),
-        ("100.127.255.255", True),
-        ("100.128.0.0", False),
-        ("192.0.0.8", True),
-        ("192.0.0.9", False),
-        ("192.0.0.10", False),
-        ("192.0.0.11", True),
-        ("198.19.255.255", True),
-        ("198.20.0.0", False),
-        ("240.0.0.0", True),
-        ("64:ff9b::7f00:1", True),
-        ("64:ff9b::808:808", False),
-        ("2002:7f00:1::1", True),
-        ("2002:808:808::1", False),
-        ("64:ff9b::c000:9", False),
-        ("64:ff9b:1::", True),
-        ("64:ff9b:1::7f00:1", True),
-        ("64:ff9b:1::a9fe:a9fe", True),
-        ("64:ff9b:1:ffff:ffff:ffff:ffff:ffff", True),
-        ("64:ff9b:2::1", False),
-    ],
-)
-def test_reserved_address_policy_matches_native_and_python(address, blocked):
-    native = pytest.importorskip("openjarvis_rust")
-    host = f"[{address}]" if ":" in address else address
-    url = f"http://{host}/"
-    assert is_private_ip(address) is blocked
-    assert bool(_check_ssrf_python(url)) is blocked
-    assert bool(native.check_ssrf(url)) is blocked

@@ -24,8 +24,8 @@ export default function App() {
     setSetupDone(true);
     // Only fire once per install — guard against setup screen re-appearing
     // on reinstalls or dev reloads.
-    if (!localStorage.getItem('oj-setup-completed')) {
-      localStorage.setItem('oj-setup-completed', '1');
+    if (!localStorage.getItem('shield-setup-completed')) {
+      localStorage.setItem('shield-setup-completed', '1');
       track('setup_completed', { preset: 'default' });
     }
   }, []);
@@ -65,29 +65,20 @@ export default function App() {
     return () => clearInterval(interval);
   }, [importOverlay]);
 
-  // Wait for desktop setup so a startup request cannot clear the models
-  // SetupScreen loaded before handing off to chat.
+  // Fetch models on mount
   useEffect(() => {
-    if (!setupDone) return;
-    let cancelled = false;
-    setModelsLoading(true);
     fetchModels()
       .then((m) => {
-        if (!cancelled) setModels(m);
+        setModels(m);
       })
-      // Preserve models already loaded by setup if this refresh fails.
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setModelsLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [setupDone, setModels, setModelsLoading]);
+      .catch(() => setModels([]))
+      .finally(() => setModelsLoading(false));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fetch server info
   useEffect(() => {
-    if (!setupDone) return;
     fetchServerInfo().then(setServerInfo).catch(() => {});
-  }, [setupDone, setServerInfo]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Poll savings and optionally share to Supabase
   useEffect(() => {

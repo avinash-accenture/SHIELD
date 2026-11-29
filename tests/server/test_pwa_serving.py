@@ -10,7 +10,7 @@ import pytest
 fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from openjarvis.server.app import create_app  # noqa: E402
+from shield.server.app import create_app  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -37,7 +37,7 @@ def _create_static_dir(tmp_path: pathlib.Path) -> pathlib.Path:
     static.mkdir()
     (static / "index.html").write_text("<html><body>SPA</body></html>")
     (static / "sw.js").write_text("// service worker")
-    (static / "manifest.webmanifest").write_text('{"name":"OpenJarvis"}')
+    (static / "manifest.webmanifest").write_text('{"name":"SHIELD"}')
     (static / "pwa-192x192.png").write_bytes(b"\x89PNG placeholder")
     assets = static / "assets"
     assets.mkdir()
@@ -83,7 +83,7 @@ class TestPWAServing:
         """Web manifest should be served directly."""
         resp = client_with_static.get("/manifest.webmanifest")
         assert resp.status_code == 200
-        assert "OpenJarvis" in resp.text
+        assert "SHIELD" in resp.text
 
     def test_icon_served_as_file(self, client_with_static):
         """PWA icon should be served directly."""
@@ -104,3 +104,47 @@ class TestPWAServing:
         assert resp.status_code == 200
         # Should get index.html, not the passwd file
         assert "SPA" in resp.text
+
+
+class TestManifestDisplayMode:
+    """The home-screen display mode comes from [server] web_app_display."""
+
+    def _client(self, tmp_path, monkeypatch, display=None):
+        from shield.core.config import ShieldConfig
+
+        static_dir = _create_static_dir(tmp_path)
+        (static_dir / "manifest.webmanifest").write_text(
+            '{"name":"SHIELD","start_url":"/","display":"standalone"}'
+        )
+        cfg = ShieldConfig()
+        cfg.analytics.enabled = False
+        if display is not None:
+            cfg.server.web_app_display = display
+        original_truediv = pathlib.Path.__truediv__
+
+        def patched_truediv(self, key):
+            result = original_truediv(self, key)
+            if key == "static" and str(self).endswith("server"):
+                return static_dir
+            return result
+
+        monkeypatch.setattr(pathlib.Path, "__truediv__", patched_truediv)
+        app = create_app(_make_engine(), "test-model", config=cfg)
+        monkeypatch.undo()
+        return TestClient(app)
+
+    def test_defaults_to_opening_in_safari(self, tmp_path, monkeypatch):
+        resp = self._client(tmp_path, monkeypatch).get("/manifest.webmanifest")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("application/manifest+json")
+        data = resp.json()
+        assert data["display"] == "browser"
+        assert data["name"] == "SHIELD" and data["start_url"] == "/"
+
+    def test_standalone_can_be_chosen(self, tmp_path, monkeypatch):
+        client = self._client(tmp_path, monkeypatch, display="standalone")
+        assert client.get("/manifest.webmanifest").json()["display"] == "standalone"
+
+    def test_invalid_value_falls_back_to_browser(self, tmp_path, monkeypatch):
+        client = self._client(tmp_path, monkeypatch, display="kiosk<script>")
+        assert client.get("/manifest.webmanifest").json()["display"] == "browser"

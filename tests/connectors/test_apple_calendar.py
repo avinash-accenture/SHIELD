@@ -3,50 +3,117 @@
 from __future__ import annotations
 
 import sqlite3
+
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from openjarvis.connectors.apple_calendar import (
+from shield.connectors.apple_calendar import (
     AppleCalendarConnector,
     _to_apple_ts,
 )
-from openjarvis.core.registry import ToolRegistry
+from shield.core.registry import ToolRegistry
 
 
 def _make_calendar_db(path):
     conn = sqlite3.connect(path)
     conn.executescript(
         """
-        CREATE TABLE Calendar (ROWID INTEGER PRIMARY KEY, title TEXT, color TEXT);
-        CREATE TABLE CalendarItem (
-            ROWID INTEGER PRIMARY KEY, summary TEXT, description TEXT,
-            start_date REAL, end_date REAL, all_day INTEGER, start_tz TEXT,
-            location_id INTEGER, has_attendees INTEGER, last_modified REAL,
-            UUID TEXT, calendar_id INTEGER, hidden INTEGER
+        CREATE TABLE ZNODE (
+            Z_PK INTEGER PRIMARY KEY,
+            ZTITLE TEXT,
+            ZCOLORSTRING TEXT,
+            ZISEVENTCONTAINER INTEGER,
+            ZISENABLED INTEGER
         );
-        CREATE TABLE Location (ROWID INTEGER PRIMARY KEY, title TEXT, address TEXT);
-        CREATE TABLE OccurrenceCache (
-            event_id INTEGER, calendar_id INTEGER,
-            occurrence_start_date REAL, occurrence_end_date REAL
+
+        CREATE TABLE ZCALENDARITEM (
+            Z_PK INTEGER PRIMARY KEY,
+            ZTITLE TEXT,
+            ZNOTES TEXT,
+            ZSTARTDATE REAL,
+            ZENDDATE REAL,
+            ZISALLDAY INTEGER,
+            ZTIMEZONE TEXT,
+            ZLOCALUID TEXT,
+            ZUNIVERSALIDENTIFIER TEXT,
+            ZSTRUCTUREDLOCATION INTEGER,
+            ZHASATTENDEE INTEGER,
+            ZLASTMODIFIEDDATE REAL,
+            ZCALENDAR INTEGER,
+            Z_ENT INTEGER,
+            ZRECURRENCERULE TEXT,
+            ZRECURRENCEENDDATE REAL,
+            ZISDETACHED INTEGER
         );
-        INSERT INTO Calendar VALUES (1, 'Work', '#123456');
+
+        CREATE TABLE ZLOCATION (
+            Z_PK INTEGER PRIMARY KEY,
+            ZDISPLAYNAME TEXT,
+            ZTITLE TEXT,
+            ZADDRESS TEXT
+        );
+
+        CREATE TABLE ZRECURRENCEEXCEPTION (
+            ZMASTEREVENT INTEGER,
+            ZDETACHEDEVENT INTEGER,
+            ZDATE REAL
+        );
+
+        INSERT INTO ZNODE
+            (Z_PK, ZTITLE, ZCOLORSTRING, ZISEVENTCONTAINER, ZISENABLED)
+        VALUES
+            (1, 'Work', '#123456', 1, 1);
         """
     )
     return conn
 
 
-def _insert_event(conn, *, rowid, summary, start, end, tz="UTC", uuid=None):
+def _insert_event(
+    conn,
+    *,
+    rowid,
+    summary,
+    start,
+    end,
+    tz="UTC",
+    uuid=None,
+    recurrence_rule=None,
+):
+    event_uid = uuid or f"event-{rowid}"
+
     conn.execute(
-        """INSERT INTO CalendarItem VALUES
-        (?, ?, '', ?, ?, 0, ?, NULL, 0, ?, ?, 1, 0)""",
+        """
+        INSERT INTO ZCALENDARITEM (
+            Z_PK,
+            ZTITLE,
+            ZNOTES,
+            ZSTARTDATE,
+            ZENDDATE,
+            ZISALLDAY,
+            ZTIMEZONE,
+            ZLOCALUID,
+            ZUNIVERSALIDENTIFIER,
+            ZSTRUCTUREDLOCATION,
+            ZHASATTENDEE,
+            ZLASTMODIFIEDDATE,
+            ZCALENDAR,
+            Z_ENT,
+            ZRECURRENCERULE,
+            ZRECURRENCEENDDATE,
+            ZISDETACHED
+        )
+        VALUES (?, ?, '', ?, ?, 0, ?, ?, ?, NULL, 0, ?, 1, 5, ?, NULL, 0)
+        """,
         (
             rowid,
             summary,
             _to_apple_ts(start),
             _to_apple_ts(end),
             tz,
+            event_uid,
+            event_uid,
             _to_apple_ts(start),
-            uuid or f"event-{rowid}",
+            recurrence_rule,
         ),
     )
 
@@ -59,8 +126,12 @@ def test_missing_database_is_an_empty_sync(tmp_path):
 def test_timezone_is_converted_before_display(tmp_path):
     db = tmp_path / "calendar.sqlite"
     conn = _make_calendar_db(db)
+
     now = datetime.now(timezone.utc)
-    start = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    start = (now + timedelta(hours=1)).replace(
+        minute=0, second=0, microsecond=0
+    )
+
     _insert_event(
         conn,
         rowid=1,
@@ -69,11 +140,13 @@ def test_timezone_is_converted_before_display(tmp_path):
         end=start + timedelta(hours=1),
         tz="America/Los_Angeles",
     )
+
     conn.commit()
     conn.close()
 
     document = list(AppleCalendarConnector(db_path=str(db)).sync())[0]
     local_start = start.astimezone(ZoneInfo("America/Los_Angeles"))
+
     assert local_start.strftime("%-I:%M %p") in document.content
     assert document.metadata["start"] == local_start.isoformat()
 
@@ -81,8 +154,11 @@ def test_timezone_is_converted_before_display(tmp_path):
 def test_recurring_master_outside_window_yields_distinct_occurrences(tmp_path):
     db = tmp_path / "calendar.sqlite"
     conn = _make_calendar_db(db)
+
     now = datetime.now(timezone.utc)
-    master = now - timedelta(days=90)
+    first_occurrence = now + timedelta(days=1)
+    master = first_occurrence - timedelta(days=7)
+
     _insert_event(
         conn,
         rowid=1,
@@ -90,17 +166,18 @@ def test_recurring_master_outside_window_yields_distinct_occurrences(tmp_path):
         start=master,
         end=master + timedelta(hours=1),
         uuid="weekly",
+        recurrence_rule="RRULE:FREQ=WEEKLY;COUNT=3",
     )
-    for offset in (1, 3):
-        start = now + timedelta(days=offset)
-        conn.execute(
-            "INSERT INTO OccurrenceCache VALUES (1, 1, ?, ?)",
-            (_to_apple_ts(start), _to_apple_ts(start + timedelta(hours=1))),
-        )
+
     conn.commit()
     conn.close()
 
-    documents = list(AppleCalendarConnector(db_path=str(db)).sync())
+    connector = AppleCalendarConnector(
+        db_path=str(db),
+        days_ahead=10,
+    )
+    documents = list(connector.sync())
+
     assert [document.title for document in documents] == [
         "Weekly standup",
         "Weekly standup",
@@ -111,8 +188,10 @@ def test_recurring_master_outside_window_yields_distinct_occurrences(tmp_path):
 def test_recurring_master_is_not_duplicated_by_same_start_occurrence(tmp_path):
     db = tmp_path / "calendar.sqlite"
     conn = _make_calendar_db(db)
+
     now = datetime.now(timezone.utc)
     start = now + timedelta(hours=1)
+
     _insert_event(
         conn,
         rowid=1,
@@ -120,11 +199,9 @@ def test_recurring_master_is_not_duplicated_by_same_start_occurrence(tmp_path):
         start=start,
         end=start + timedelta(hours=1),
         uuid="weekly",
+        recurrence_rule="RRULE:FREQ=WEEKLY;COUNT=3",
     )
-    conn.execute(
-        "INSERT INTO OccurrenceCache VALUES (1, 1, ?, ?)",
-        (_to_apple_ts(start), _to_apple_ts(start + timedelta(hours=1))),
-    )
+
     conn.commit()
     conn.close()
 
@@ -135,23 +212,25 @@ def test_recurring_master_is_not_duplicated_by_same_start_occurrence(tmp_path):
 
 
 def test_calendar_tools_are_registered_and_executable(tmp_path, monkeypatch):
-    import openjarvis.connectors.apple_calendar as calendar_module
-    from openjarvis.tools.apple_calendar import (
+    import shield.connectors.apple_calendar as calendar_module
+
+    from shield.tools.apple_calendar import (
         CalendarSearchTool,
         CalendarUpcomingTool,
     )
 
-    # The suite's autouse fixture intentionally clears registries after test
-    # modules are collected, so restore the two classes explicitly here.  The
-    # fresh-process import-order behavior is covered in test_tool_registration.
+    # Restore registrations if the suite's autouse fixture cleared them.
     if not ToolRegistry.contains("calendar_upcoming"):
         ToolRegistry.register_value("calendar_upcoming", CalendarUpcomingTool)
+
     if not ToolRegistry.contains("calendar_search"):
         ToolRegistry.register_value("calendar_search", CalendarSearchTool)
 
     db = tmp_path / "calendar.sqlite"
     conn = _make_calendar_db(db)
+
     now = datetime.now(timezone.utc)
+
     _insert_event(
         conn,
         rowid=1,
@@ -159,11 +238,14 @@ def test_calendar_tools_are_registered_and_executable(tmp_path, monkeypatch):
         start=now + timedelta(hours=1),
         end=now + timedelta(hours=2),
     )
+
     conn.commit()
     conn.close()
+
     monkeypatch.setattr(calendar_module, "_CAL_DB", db)
 
     upcoming = ToolRegistry.get("calendar_upcoming")().execute(days_ahead=1)
     search = ToolRegistry.get("calendar_search")().execute(query="Planning")
+
     assert upcoming.success and "Planning session" in upcoming.content
     assert search.success and "Planning session" in search.content

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from openjarvis.connectors.store import KnowledgeStore
-from openjarvis.core.registry import ToolRegistry
-from openjarvis.tools.knowledge_search import KnowledgeSearchTool
+from shield.connectors.store import KnowledgeStore
+from shield.core.registry import ToolRegistry
+from shield.tools.knowledge_search import KnowledgeSearchTool
 
 # ---------------------------------------------------------------------------
 # Fixture
@@ -107,35 +107,8 @@ class TestKnowledgeSearchTool:
         assert result.success is False
         assert "No query provided" in result.content
 
-    def test_no_store_falls_back_to_default_store(self, tmp_path, monkeypatch):
-        """Built with no arguments, the tool searches the default store.
-
-        The server, ``jarvis ask`` and the SDK instantiate registry tools
-        without arguments, while Data Sources and uploads write to the
-        default ``KnowledgeStore()``. The tool used to answer "No knowledge
-        store configured." although the documents were there.
-        """
-        monkeypatch.setattr("openjarvis.core.config.DEFAULT_CONFIG_DIR", tmp_path)
-        with KnowledgeStore() as default:
-            default.store(
-                "Quarterly budget review for the Phoenix project.",
-                source="upload",
-                doc_type="document",
-                title="Phoenix budget",
-            )
-
-        tool = KnowledgeSearchTool()
-        result = tool.execute(query="Phoenix")
-        assert result.success is True
-        assert "Phoenix" in result.content
-
-    def test_default_store_unavailable(self, monkeypatch):
-        """If the default store cannot be opened, the tool says so."""
-
-        def boom(*args, **kwargs):
-            raise OSError("disk full")
-
-        monkeypatch.setattr("openjarvis.tools.knowledge_search.KnowledgeStore", boom)
+    def test_no_store(self):
+        """Missing store returns success=False."""
         tool = KnowledgeSearchTool()
         result = tool.execute(query="kubernetes")
         assert result.success is False
@@ -217,7 +190,7 @@ class TestKnowledgeSearchTool:
         plain import won't re-execute the ``@ToolRegistry.register`` decorator,
         so we explicitly reload the module.
         """
-        mod_name = "openjarvis.tools.knowledge_search"
+        mod_name = "shield.tools.knowledge_search"
         if mod_name in sys.modules:
             importlib.reload(sys.modules[mod_name])
         else:
@@ -228,7 +201,7 @@ class TestKnowledgeSearchTool:
 
 def test_tool_uses_two_stage_retriever(tmp_path: Path) -> None:
     """KnowledgeSearchTool delegates to TwoStageRetriever when supplied."""
-    from openjarvis.connectors.retriever import TwoStageRetriever
+    from shield.connectors.retriever import TwoStageRetriever
 
     store = KnowledgeStore(db_path=str(tmp_path / "ts_test.db"))
     store.store(

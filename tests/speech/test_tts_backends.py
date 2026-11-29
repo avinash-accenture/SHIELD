@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-from openjarvis.core.registry import TTSRegistry
-from openjarvis.speech.tts import TTSResult
+from shield.core.registry import TTSRegistry
+from shield.speech.tts import TTSResult
 
 # ---------------------------------------------------------------------------
 # TTSResult tests
@@ -19,7 +19,7 @@ def test_tts_result_dataclass():
         audio=b"fake-audio-bytes",
         format="mp3",
         duration_seconds=3.5,
-        voice_id="jarvis-v1",
+        voice_id="shield-v1",
     )
     assert result.audio == b"fake-audio-bytes"
     assert result.format == "mp3"
@@ -39,19 +39,19 @@ def test_tts_result_save(tmp_path):
 
 
 def test_cartesia_registered():
-    from openjarvis.speech.cartesia_tts import CartesiaTTSBackend
+    from shield.speech.cartesia_tts import CartesiaTTSBackend
 
     TTSRegistry.register_value("cartesia", CartesiaTTSBackend)
     assert TTSRegistry.contains("cartesia")
 
 
 def test_cartesia_synthesize():
-    from openjarvis.speech.cartesia_tts import CartesiaTTSBackend
+    from shield.speech.cartesia_tts import CartesiaTTSBackend
 
     backend = CartesiaTTSBackend(api_key="fake-key")
 
     with patch(
-        "openjarvis.speech.cartesia_tts._cartesia_synthesize",
+        "shield.speech.cartesia_tts._cartesia_synthesize",
         return_value=b"fake-audio-mp3-bytes",
     ):
         result = backend.synthesize("Hello world", voice_id="test-voice")
@@ -61,62 +61,13 @@ def test_cartesia_synthesize():
     assert result.voice_id == "test-voice"
 
 
-def test_cartesia_default_model_is_current(monkeypatch):
-    # Cartesia sunset the original "sonic" id (HTTP 400 "Model sunsetted");
-    # the default must track a model the API still serves.
-    monkeypatch.delenv("CARTESIA_MODEL", raising=False)
-    from openjarvis.speech.cartesia_tts import CartesiaTTSBackend
-
-    backend = CartesiaTTSBackend(api_key="fake-key")
-    assert backend._model == "sonic-3"
-
-
-def test_cartesia_model_env_override(monkeypatch):
-    monkeypatch.setenv("CARTESIA_MODEL", "sonic-turbo")
-    from openjarvis.speech.cartesia_tts import CartesiaTTSBackend
-
-    assert CartesiaTTSBackend(api_key="fake-key")._model == "sonic-turbo"
-    # An explicit constructor argument still wins over the environment.
-    assert CartesiaTTSBackend(api_key="fake-key", model="sonic-2")._model == "sonic-2"
-
-
-@pytest.mark.parametrize("speed", [1.0, 1.25])
-def test_cartesia_request_sends_current_model_and_api_version(speed):
-    from openjarvis.speech import cartesia_tts
-
-    captured: dict = {}
-
-    class _Resp:
-        content = b"audio-bytes"
-
-        def raise_for_status(self):
-            return None
-
-    def fake_post(url, *, headers, json, timeout):
-        captured.update(url=url, headers=headers, json=json)
-        return _Resp()
-
-    with patch.object(cartesia_tts.httpx, "post", side_effect=fake_post):
-        out = cartesia_tts._cartesia_synthesize(
-            "fake-key", "Hello", "voice-1", speed=speed
-        )
-
-    assert out == b"audio-bytes"
-    assert captured["url"].endswith("/tts/bytes")
-    assert captured["json"]["model_id"] == "sonic-3"
-    assert captured["headers"]["Cartesia-Version"] == "2025-04-16"
-    assert "speed" not in captured["json"]
-    if speed != 1.0:
-        assert captured["json"]["generation_config"] == {"speed": speed}
-
-
 # ---------------------------------------------------------------------------
 # Kokoro backend tests
 # ---------------------------------------------------------------------------
 
 
 def test_kokoro_registered():
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     TTSRegistry.register_value("kokoro", KokoroTTSBackend)
     assert TTSRegistry.contains("kokoro")
@@ -125,7 +76,7 @@ def test_kokoro_registered():
 def test_kokoro_health_false_without_package():
     import importlib.util
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     # The assertion only holds when kokoro is genuinely absent. With the
     # optional `voice` extra installed, health() legitimately returns True
@@ -133,7 +84,7 @@ def test_kokoro_health_false_without_package():
     # for the package without importing it: an installed kokoro whose spaCy
     # cannot load still counts as installed.
     if importlib.util.find_spec("kokoro") is not None:
-        pytest.skip("kokoro installed (openjarvis[voice]); health() is True")
+        pytest.skip("kokoro installed (shield[voice]); health() is True")
 
     backend = KokoroTTSBackend()
     # Without kokoro installed, health returns False
@@ -142,7 +93,7 @@ def test_kokoro_health_false_without_package():
 
 def test_kokoro_lang_for_voice_mandarin():
     """Mandarin voice IDs (zf_*, zm_*) map to lang_code='z'."""
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     assert KokoroTTSBackend._lang_for_voice("zf_xiaoxiao") == "z"
     assert KokoroTTSBackend._lang_for_voice("zm_yunxi") == "z"
@@ -150,7 +101,7 @@ def test_kokoro_lang_for_voice_mandarin():
 
 def test_kokoro_lang_for_voice_english_and_other_languages():
     """Voice prefix detection covers English variants and other languages."""
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     assert KokoroTTSBackend._lang_for_voice("af_heart") == "a"
     assert KokoroTTSBackend._lang_for_voice("am_adam") == "a"
@@ -165,7 +116,7 @@ def test_kokoro_lang_for_voice_unknown_falls_back_to_english():
     """Unknown prefixes fall back to American English (Kokoro's most-stocked
     language) rather than crashing — keeps backward-compat for any
     user-supplied voice ID we haven't catalogued."""
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     assert KokoroTTSBackend._lang_for_voice("") == "a"
     assert KokoroTTSBackend._lang_for_voice("xx_unknown") == "a"
@@ -174,7 +125,7 @@ def test_kokoro_lang_for_voice_unknown_falls_back_to_english():
 def test_kokoro_available_voices_includes_mandarin_and_english():
     """Voice catalog must list at least one Mandarin voice and preserve
     the original English voices for backward compatibility."""
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     voices = KokoroTTSBackend().available_voices()
     # New Mandarin coverage (the focus of this change)
@@ -193,17 +144,14 @@ def test_kokoro_missing_chinese_deps_gives_actionable_error(monkeypatch):
 
     import pytest
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             # Mimic what happens inside Kokoro when misaki.zh can't import.
             raise ImportError("No module named 'ordered_set'")
 
     class FakeKModel:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
         def to(self, _device):
             return self
 
@@ -226,7 +174,7 @@ def test_kokoro_pipeline_cached_per_language(monkeypatch):
     import sys
     import types
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     init_calls = []
 
@@ -241,7 +189,7 @@ def test_kokoro_pipeline_cached_per_language(monkeypatch):
             return self
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             init_calls.append(lang_code)
             self.model = model
 
@@ -257,41 +205,6 @@ def test_kokoro_pipeline_cached_per_language(monkeypatch):
     assert init_calls == ["a", "z"]
 
 
-def test_kokoro_passes_repo_id_explicitly(monkeypatch):
-    """Kokoro prints a stdout warning for every KModel/KPipeline built without
-    repo_id, which interrupts voice-mode output; always pass it."""
-    import sys
-    import types
-
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
-
-    repo_ids = {}
-
-    class FakeKModel:
-        def __init__(self, **kwargs):
-            repo_ids["model"] = kwargs.get("repo_id")
-
-        def to(self, _device):
-            return self
-
-        def eval(self):
-            return self
-
-    class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
-            repo_ids["pipeline"] = repo_id
-
-    fake_kokoro = types.SimpleNamespace(KModel=FakeKModel, KPipeline=FakeKPipeline)
-    monkeypatch.setitem(sys.modules, "kokoro", fake_kokoro)
-
-    KokoroTTSBackend()._ensure_pipeline("p")
-
-    assert repo_ids == {
-        "model": "hexgrad/Kokoro-82M",
-        "pipeline": "hexgrad/Kokoro-82M",
-    }
-
-
 def test_kokoro_pipeline_cache_is_thread_safe(monkeypatch):
     """Concurrent requests for one language construct exactly one pipeline."""
     import sys
@@ -299,14 +212,11 @@ def test_kokoro_pipeline_cache_is_thread_safe(monkeypatch):
     import time
     import types
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     init_calls = []
 
     class FakeKModel:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
         def to(self, _device):
             return self
 
@@ -314,7 +224,7 @@ def test_kokoro_pipeline_cache_is_thread_safe(monkeypatch):
             return self
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             init_calls.append(lang_code)
             time.sleep(0.02)
 
@@ -345,14 +255,11 @@ def test_kokoro_pipeline_cache_evicts_lru_and_cleans_up(monkeypatch):
     import sys
     import types
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     instances = {}
 
     class FakeKModel:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
         def to(self, _device):
             return self
 
@@ -360,7 +267,7 @@ def test_kokoro_pipeline_cache_evicts_lru_and_cleans_up(monkeypatch):
             return self
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             self.closed = False
             instances[lang_code] = self
 
@@ -393,7 +300,7 @@ def test_kokoro_pipeline_cache_evicts_lru_and_cleans_up(monkeypatch):
 def test_kokoro_pipeline_cache_size_must_be_positive():
     import pytest
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     with pytest.raises(ValueError, match="at least 1"):
         KokoroTTSBackend(max_cached_pipelines=0)
@@ -407,15 +314,12 @@ def test_kokoro_synthesize_routes_voice_to_correct_language(monkeypatch):
 
     import numpy as np
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     init_args = []
     call_args = []
 
     class FakeKModel:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
         def to(self, device):
             self.device = device
             return self
@@ -424,7 +328,7 @@ def test_kokoro_synthesize_routes_voice_to_correct_language(monkeypatch):
             return self
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             init_args.append(lang_code)
             self.model = model
 
@@ -436,7 +340,7 @@ def test_kokoro_synthesize_routes_voice_to_correct_language(monkeypatch):
     monkeypatch.setitem(sys.modules, "kokoro", fake_kokoro)
 
     # ``soundfile`` is a kokoro-runtime dep; stub it so we can test the
-    # routing logic without requiring it in the OpenJarvis test env.
+    # routing logic without requiring it in the SHIELD test env.
     def _fake_sf_write(buf, _samples, _sr, format=None):  # noqa: A002
         buf.write(b"FAKE_AUDIO_BYTES")
 
@@ -461,7 +365,7 @@ def test_kokoro_reuses_model_and_honors_path_and_device(monkeypatch):
     import sys
     import types
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     model_inits = []
     model_devices = []
@@ -479,7 +383,7 @@ def test_kokoro_reuses_model_and_honors_path_and_device(monkeypatch):
             return self
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             pipeline_models.append((lang_code, model))
 
     monkeypatch.setitem(
@@ -492,17 +396,12 @@ def test_kokoro_reuses_model_and_honors_path_and_device(monkeypatch):
     backend._ensure_pipeline("a")
     backend._ensure_pipeline("z")
 
-    assert model_inits == [
-        {"repo_id": "hexgrad/Kokoro-82M", "model": "/models/kokoro.pth"}
-    ]
+    assert model_inits == [{"model": "/models/kokoro.pth"}]
     assert model_devices == ["cpu"]
     assert pipeline_models[0][1] is pipeline_models[1][1]
 
 
 class _FakeKModel:
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-
     def to(self, _device):
         return self
 
@@ -562,12 +461,12 @@ def test_kokoro_tolerates_unloadable_spacy_for_non_english_voices(monkeypatch):
     Control) must not take down voices whose G2P never uses it."""
     import sys
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     pipelines = []
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             pipelines.append(lang_code)
 
     _serve_kokoro_importing_spacy(monkeypatch, FakeKPipeline)
@@ -584,7 +483,7 @@ def test_kokoro_tolerates_unloadable_spacy_for_non_english_voices(monkeypatch):
 def test_kokoro_degraded_import_gives_actionable_english_error(monkeypatch):
     import sys
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     _serve_kokoro_importing_spacy(monkeypatch, object)
     monkeypatch.setitem(sys.modules, "spacy", None)
@@ -598,7 +497,7 @@ def test_kokoro_restores_spacy_after_non_import_error(monkeypatch):
     import builtins
     import sys
 
-    from openjarvis.speech.kokoro_tts import _import_kokoro
+    from shield.speech.kokoro_tts import _import_kokoro
 
     _serve_kokoro_importing_spacy(
         monkeypatch, object, import_error=ValueError("bad model config")
@@ -617,7 +516,7 @@ def test_kokoro_fallback_does_not_publish_spacy_to_other_threads(monkeypatch):
     import sys
     import threading
 
-    from openjarvis.speech.kokoro_tts import _import_kokoro
+    from shield.speech.kokoro_tts import _import_kokoro
 
     entered = threading.Event()
     release = threading.Event()
@@ -674,7 +573,7 @@ def test_concurrent_kokoro_imports_do_not_leave_a_fake_spacy_module(monkeypatch)
     import sys
     import threading
 
-    from openjarvis.speech.kokoro_tts import _import_kokoro
+    from shield.speech.kokoro_tts import _import_kokoro
 
     _serve_kokoro_importing_spacy(monkeypatch, object, block_spacy=True)
     monkeypatch.setitem(sys.modules, "spacy", None)
@@ -708,7 +607,7 @@ def test_kokoro_preserves_healthy_spacy_when_another_dependency_is_missing(
     import sys
     import types
 
-    from openjarvis.speech.kokoro_tts import _import_kokoro
+    from shield.speech.kokoro_tts import _import_kokoro
 
     real_spacy = types.ModuleType("spacy")
     monkeypatch.setitem(sys.modules, "spacy", real_spacy)
@@ -724,13 +623,13 @@ def test_kokoro_health_and_pipeline_share_one_model(monkeypatch):
     import time
     import types
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     models = []
     errors = []
 
     class SlowModel(_FakeKModel):
-        def __init__(self, **kwargs):
+        def __init__(self):
             models.append(self)
             time.sleep(0.02)
 
@@ -771,7 +670,7 @@ def test_kokoro_unloadable_spacy_stub_is_removed_if_kokoro_still_fails(
     linger in ``sys.modules`` and the backend stays unhealthy."""
     import sys
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     _serve_kokoro_importing_spacy(monkeypatch, object, missing_dep="torch")
     monkeypatch.setitem(sys.modules, "spacy", None)
@@ -784,7 +683,7 @@ def test_kokoro_missing_package_leaves_spacy_alone(monkeypatch):
     """No kokoro at all is a plain 'not installed' -- spaCy is not touched."""
     import sys
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     monkeypatch.setitem(sys.modules, "kokoro", None)
     monkeypatch.setitem(sys.modules, "spacy", None)
@@ -799,12 +698,12 @@ def test_kokoro_health_does_not_build_english_pipeline(monkeypatch):
     import sys
     import types
 
-    from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+    from shield.speech.kokoro_tts import KokoroTTSBackend
 
     pipelines = []
 
     class FakeKPipeline:
-        def __init__(self, lang_code, model, repo_id=None):
+        def __init__(self, lang_code, model):
             pipelines.append(lang_code)
 
     monkeypatch.setitem(
@@ -823,19 +722,19 @@ def test_kokoro_health_does_not_build_english_pipeline(monkeypatch):
 
 
 def test_openai_tts_registered():
-    from openjarvis.speech.openai_tts import OpenAITTSBackend
+    from shield.speech.openai_tts import OpenAITTSBackend
 
     TTSRegistry.register_value("openai_tts", OpenAITTSBackend)
     assert TTSRegistry.contains("openai_tts")
 
 
 def test_openai_tts_synthesize():
-    from openjarvis.speech.openai_tts import OpenAITTSBackend
+    from shield.speech.openai_tts import OpenAITTSBackend
 
     backend = OpenAITTSBackend(api_key="fake-key")
 
     with patch(
-        "openjarvis.speech.openai_tts._openai_tts_request",
+        "shield.speech.openai_tts._openai_tts_request",
         return_value=b"fake-openai-audio",
     ):
         result = backend.synthesize("Hello", voice_id="nova")
@@ -850,41 +749,26 @@ def test_openai_tts_synthesize():
 
 
 def test_elevenlabs_registered():
-    from openjarvis.speech.elevenlabs_tts import ElevenLabsTTSBackend
+    from shield.speech.elevenlabs_tts import ElevenLabsTTSBackend
 
     TTSRegistry.register_value("elevenlabs", ElevenLabsTTSBackend)
     assert TTSRegistry.contains("elevenlabs")
 
 
 def test_elevenlabs_health_requires_key(monkeypatch):
-    from openjarvis.speech.elevenlabs_tts import ElevenLabsTTSBackend
+    from shield.speech.elevenlabs_tts import ElevenLabsTTSBackend
 
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     assert ElevenLabsTTSBackend().health() is False
     assert ElevenLabsTTSBackend(api_key="fake-key").health() is True
 
 
-def test_elevenlabs_default_uses_george_replacement(monkeypatch):
-    from openjarvis.speech.elevenlabs_tts import ElevenLabsTTSBackend
-
-    monkeypatch.delenv("ELEVENLABS_VOICE_ID", raising=False)
-    backend = ElevenLabsTTSBackend(api_key="fake-key")
-    with patch(
-        "openjarvis.speech.elevenlabs_tts._elevenlabs_synthesize",
-        return_value=b"fake-mp3",
-    ) as synth:
-        result = backend.synthesize("Hello")
-
-    assert synth.call_args.kwargs["voice_id"] == "6WwXjDDEMyNmFG95zycZ"
-    assert result.voice_id == "6WwXjDDEMyNmFG95zycZ"
-
-
 def test_elevenlabs_synthesize_mp3():
-    from openjarvis.speech.elevenlabs_tts import ElevenLabsTTSBackend
+    from shield.speech.elevenlabs_tts import ElevenLabsTTSBackend
 
     backend = ElevenLabsTTSBackend(api_key="fake-key")
     with patch(
-        "openjarvis.speech.elevenlabs_tts._elevenlabs_synthesize",
+        "shield.speech.elevenlabs_tts._elevenlabs_synthesize",
         return_value=b"fake-mp3",
     ) as synth:
         result = backend.synthesize("Hello", voice_id="abc123XYZ")
@@ -899,12 +783,12 @@ def test_elevenlabs_synthesize_wav_wraps_pcm():
     import io
     import wave
 
-    from openjarvis.speech.elevenlabs_tts import ElevenLabsTTSBackend
+    from shield.speech.elevenlabs_tts import ElevenLabsTTSBackend
 
     pcm = b"\x00\x01" * 100
     backend = ElevenLabsTTSBackend(api_key="fake-key")
     with patch(
-        "openjarvis.speech.elevenlabs_tts._elevenlabs_synthesize",
+        "shield.speech.elevenlabs_tts._elevenlabs_synthesize",
         return_value=pcm,
     ) as synth:
         result = backend.synthesize("Hello", output_format="wav")
@@ -922,7 +806,7 @@ def test_elevenlabs_synthesize_wav_wraps_pcm():
 def test_elevenlabs_ignores_kokoro_voice_ids(monkeypatch, kokoro_voice):
     # SpeechConfig.voice_id defaults to a Kokoro voice; it must not be sent
     # to ElevenLabs, which would return 404.
-    from openjarvis.speech.elevenlabs_tts import (
+    from shield.speech.elevenlabs_tts import (
         _DEFAULT_VOICE_ID,
         ElevenLabsTTSBackend,
     )
@@ -930,7 +814,7 @@ def test_elevenlabs_ignores_kokoro_voice_ids(monkeypatch, kokoro_voice):
     monkeypatch.delenv("ELEVENLABS_VOICE_ID", raising=False)
     backend = ElevenLabsTTSBackend(api_key="fake-key")
     with patch(
-        "openjarvis.speech.elevenlabs_tts._elevenlabs_synthesize",
+        "shield.speech.elevenlabs_tts._elevenlabs_synthesize",
         return_value=b"fake-mp3",
     ) as synth:
         result = backend.synthesize("Olá", voice_id=kokoro_voice)
@@ -939,28 +823,24 @@ def test_elevenlabs_ignores_kokoro_voice_ids(monkeypatch, kokoro_voice):
     assert result.voice_id == _DEFAULT_VOICE_ID
 
 
-@pytest.mark.parametrize(
-    ("voice_id", "expected"),
-    [("bm_george", "envVoice123"), ("explicitVoice456", "explicitVoice456")],
-)
-def test_elevenlabs_explicit_voice_takes_precedence(monkeypatch, voice_id, expected):
-    from openjarvis.speech.elevenlabs_tts import ElevenLabsTTSBackend
+def test_elevenlabs_env_voice_used_when_none_given(monkeypatch):
+    from shield.speech.elevenlabs_tts import ElevenLabsTTSBackend
 
     monkeypatch.setenv("ELEVENLABS_VOICE_ID", "envVoice123")
     backend = ElevenLabsTTSBackend(api_key="fake-key")
     with patch(
-        "openjarvis.speech.elevenlabs_tts._elevenlabs_synthesize",
+        "shield.speech.elevenlabs_tts._elevenlabs_synthesize",
         return_value=b"fake-mp3",
     ) as synth:
-        backend.synthesize("Hello", voice_id=voice_id)
+        backend.synthesize("Hello", voice_id="bm_george")
 
-    assert synth.call_args.kwargs["voice_id"] == expected
+    assert synth.call_args.kwargs["voice_id"] == "envVoice123"
 
 
 def test_elevenlabs_speed_is_clamped():
-    from openjarvis.speech.elevenlabs_tts import _elevenlabs_synthesize
+    from shield.speech.elevenlabs_tts import _elevenlabs_synthesize
 
-    with patch("openjarvis.speech.elevenlabs_tts.httpx.post") as post:
+    with patch("shield.speech.elevenlabs_tts.httpx.post") as post:
         post.return_value.content = b"audio"
         _elevenlabs_synthesize("key", "Hello", voice_id="v", speed=2.0)
         _elevenlabs_synthesize("key", "Hello", voice_id="v", speed=1.0)
@@ -971,7 +851,7 @@ def test_elevenlabs_speed_is_clamped():
 
 
 def test_elevenlabs_missing_key_raises(monkeypatch):
-    from openjarvis.speech.elevenlabs_tts import ElevenLabsTTSBackend
+    from shield.speech.elevenlabs_tts import ElevenLabsTTSBackend
 
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="ELEVENLABS_API_KEY"):

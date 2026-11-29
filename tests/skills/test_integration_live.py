@@ -7,59 +7,140 @@ Mark: live
 from __future__ import annotations
 
 import pytest
+import textwrap
 
-from openjarvis.core.events import EventBus, EventType
-from openjarvis.skills.manager import SkillManager
-from openjarvis.skills.tool_adapter import SkillTool
-from openjarvis.system import SystemBuilder
+from shield.core.events import EventBus, EventType
+from shield.skills.manager import SkillManager
+from shield.skills.tool_adapter import SkillTool
+from shield.system import SystemBuilder
 
 
-@pytest.mark.live
 class TestSkillSystemIntegration:
     """Integration tests verifying skills flow end-to-end with a real engine."""
 
+
     def test_system_builder_discovers_skills(self):
-        """SystemBuilder.build() discovers installed skills and adds them to tools."""
-        system = SystemBuilder().engine("ollama").model("qwen3.5:4b").build()
+        """SystemBuilder discovers installed skills without a live inference engine."""
+        from unittest.mock import patch
+
+        from shield.core.config import ShieldConfig
+
+        config = ShieldConfig()
+        config.tools.enabled = []
+        config.agent.tools = []
+        config.telemetry.enabled = False
+
+        builder = SystemBuilder()
+        builder._config = config
+
+        # Skill discovery does not require inference. Supply a placeholder
+        # engine and bypass security setup, which normally wraps the engine.
+        with (
+            patch.object(
+                builder,
+                "_resolve_engine",
+                return_value=(object(), "test"),
+            ),
+            patch(
+                "shield.security.setup_security",
+                return_value=type(
+                    "SecurityResult",
+                    (),
+                    {
+                        "engine": object(),
+                        "capability_policy": None,
+                        "rate_limiter": None,
+                        "audit_logger": None,
+                    },
+                )(),
+            ),
+        ):
+            system = builder.model("test-model").build()
+
         try:
             assert system.skill_manager is not None, "SkillManager should be created"
             skill_names = system.skill_manager.skill_names()
             assert len(skill_names) > 0, f"Should discover skills, got: {skill_names}"
-            print(f"  Discovered skills: {skill_names}")
 
-            # Verify skill tools are in the system tools list
             skill_tools = [t for t in system.tools if isinstance(t, SkillTool)]
             assert len(skill_tools) > 0, "Skill tools should be in system tools"
-            print(f"  Skill tools in system: {[t.spec.name for t in skill_tools]}")
         finally:
             if hasattr(system, "close"):
-                try:
-                    system.close()
-                except Exception:
-                    pass
+                system.close()
 
+
+    
     def test_skill_catalog_in_system_prompt(self):
-        """The skill catalog XML should be generated correctly."""
-        bus = EventBus()
-        mgr = SkillManager(bus=bus)
         from pathlib import Path
 
-        mgr.discover(paths=[Path("~/.openjarvis/skills/").expanduser()])
+        bus = EventBus()
+        mgr = SkillManager(bus=bus)
+
+        bundled_skills = (
+            Path(__file__).resolve().parents[2]
+            / "src"
+            / "shield"
+            / "skills"
+            / "data"
+        )
+        mgr.discover(paths=[bundled_skills])
 
         catalog = mgr.get_catalog_xml()
-        assert "<available_skills>" in catalog
-        assert "research-and-summarize" in catalog
-        assert "code-explainer" in catalog
-        assert "math-solver" in catalog
-        print(f"  Catalog XML:\n{catalog}")
 
-    def test_skill_tool_invocation_returns_content(self):
+        assert "<available_skills>" in catalog
+        assert "topic-research" in catalog
+        assert "code-test-gen" in catalog
+        assert "security-scan" in catalog
+
+   
+
+    def test_skill_tool_invocation_returns_content(self, tmp_path):
+        skill_dir = tmp_path / "code-explainer"
+        skill_dir.mkdir()
+
+        (skill_dir / "SKILL.md").write_text(
+             textwrap.dedent("""\
+             ---
+             name: code-explainer
+             description: Explains code in plain language
+             version: "0.1.0"
+             ---
+
+             Explain programming concepts and code in plain language.
+             When given a task, provide a clear explanation suitable for the reader.
+         """),
+         encoding="utf-8",
+        )
+
+        bus = EventBus(record_history=True)
+        mgr = SkillManager(bus=bus)
+        mgr.discover(paths=[tmp_path])
+
+        tools = mgr.get_skill_tools()
+        code_explainer = next(
+           (tool for tool in tools if tool.spec.name == "skill_code-explainer"),
+           None,
+        )
+
+        assert code_explainer is not None
+
+        result = code_explainer.execute(task="explain a for loop")
+
+        assert result.success
+        assert "programming concepts" in result.content.lower()
+        assert "plain language" in result.content.lower()
+        assert result.metadata["skill_kind"] == "instructional"
+        assert result.metadata["steps"] == 0
+        assert bus.history is not None
+
+
+    def old_test_skill_tool_invocation_returns_content(self):
         """Invoking a skill tool returns meaningful content."""
         bus = EventBus(record_history=True)
         mgr = SkillManager(bus=bus)
         from pathlib import Path
 
-        mgr.discover(paths=[Path("~/.openjarvis/skills/").expanduser()])
+        mgr.discover(paths=[Path("~/.shield/skills/").expanduser()])
 
         # Test instruction-only skill
         tools = mgr.get_skill_tools()
@@ -81,8 +162,16 @@ class TestSkillSystemIntegration:
         # emit them, covered in TestSkillEventsAndTracing below)
         assert bus.history is not None
 
+    @pytest.mark.live
     def test_agent_ask_with_skills_available(self):
         """Agent can answer a query with skills available in the tool list."""
+        import shield.agents  # noqa: F401
+        from shield.agents.simple import SimpleAgent
+        from shield.core.registry import AgentRegistry
+
+        if not AgentRegistry.contains("simple"):
+           AgentRegistry.register("simple")(SimpleAgent)
+
         system = (
             SystemBuilder()
             .engine("ollama")
@@ -120,16 +209,15 @@ class TestSkillSystemIntegration:
                     pass
 
 
-@pytest.mark.live
 class TestSkillEventsAndTracing:
     """Verify skills emit proper events for the Learning pipeline."""
 
     def test_skill_execution_emits_events(self):
         """Running a structured skill emits SKILL_EXECUTE_START/END events."""
-        from openjarvis.core.types import ToolResult
-        from openjarvis.skills.executor import SkillExecutor
-        from openjarvis.skills.types import SkillManifest, SkillStep
-        from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
+        from shield.core.types import ToolResult
+        from shield.skills.executor import SkillExecutor
+        from shield.skills.types import SkillManifest, SkillStep
+        from shield.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
         class EchoTool(BaseTool):
             tool_id = "echo"

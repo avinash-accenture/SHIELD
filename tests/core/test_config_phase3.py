@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from openjarvis.core.config import (
+from shield.core.config import (
     AgentConfig,
     HardwareInfo,
-    JarvisConfig,
     ServerConfig,
+    ShieldConfig,
     generate_default_toml,
 )
 
@@ -21,7 +21,7 @@ class TestAgentConfig:
         assert cfg.objective == ""
         assert cfg.system_prompt == ""
         assert cfg.system_prompt_path == ""
-        assert cfg.context_from_memory is True
+        assert cfg.context_from_memory is False  # off until Phase 6 memory
 
     def test_custom_values(self):
         cfg = AgentConfig(
@@ -39,7 +39,7 @@ class TestServerConfig:
         cfg = ServerConfig()
         assert cfg.host == "127.0.0.1"
         assert cfg.port == 8000
-        assert cfg.agent == "orchestrator"
+        assert cfg.agent == "personal"  # read-only personal assistant (Phase 4)
         assert cfg.model == ""
         assert cfg.workers == 1
 
@@ -49,14 +49,14 @@ class TestServerConfig:
         assert cfg.port == 9000
 
 
-class TestJarvisConfig:
+class TestShieldConfig:
     def test_has_server(self):
-        cfg = JarvisConfig()
+        cfg = ShieldConfig()
         assert hasattr(cfg, "server")
         assert isinstance(cfg.server, ServerConfig)
 
     def test_agent_config_expanded(self):
-        cfg = JarvisConfig()
+        cfg = ShieldConfig()
         assert hasattr(cfg.agent, "default_tools")  # backward-compat property
         assert hasattr(cfg.agent, "tools")
         assert hasattr(cfg.agent, "objective")
