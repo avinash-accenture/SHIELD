@@ -488,6 +488,10 @@ def create_app(
     from shield.server.memory_routes import router as memory_router
 
     app.include_router(memory_router)
+    # Life IOS: protected window + /api/lifeios routes (no-op unless enabled).
+    from shield.lifeios import install as install_lifeios
+
+    install_lifeios(app)
     app.include_router(upload_router)
     app.include_router(research_router)
     app.include_router(analytics_router)
