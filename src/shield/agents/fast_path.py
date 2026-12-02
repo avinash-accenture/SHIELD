@@ -278,13 +278,110 @@ _ABOUT = re.compile(
 )
 
 
+_IMPORTANT = re.compile(
+    r"\b(important|urgent|need(?:s)? (?:my )?attention|need to (?:reply|respond|act|know)|"
+    r"anything new|what'?s new|catch me up|worth reading)\b",
+    re.IGNORECASE,
+)
+
+_CATEGORY_WORDS = {
+    "ACTION_REQUIRED": "needs action",
+    "TIME_SENSITIVE": "time-sensitive",
+    "REVIEW": "worth a look",
+}
+
+
+def _mail_window(question: str, now: datetime) -> Tuple[datetime, str]:
+    """Since when, and how to say it: this morning/today/yesterday/24 hours."""
+    q = question.lower()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if "yesterday" in q:
+        return midnight - timedelta(days=1), "since yesterday morning"
+    if "this morning" in q or "today" in q or "tonight" in q:
+        return midnight, "today" if "today" in q else "since midnight"
+    return now - timedelta(hours=24), "in the last 24 hours"
+
+
+def important_email(since: datetime, limit: int = 6) -> Tuple[int, List[Tuple[Any, Any]]]:
+    """(messages received since *since*, the important ones, most important first).
+
+    Uses the same local, rule-based ranking as the morning briefing; marketing
+    is never "important".
+    """
+    from shield.connectors.apple_mail import AppleMailConnector
+    from shield.tools.digest_collect import mail_priority
+    from shield.tools.mail_classifier import classify_mail_document
+
+    connector = AppleMailConnector()
+    docs = list(connector.sync(since=since))
+    error = getattr(connector, "_error", None)
+    if isinstance(error, str) and error and not docs:
+        raise RuntimeError(error)
+    ranked = []
+    for doc in docs:
+        try:
+            item = classify_mail_document(doc)
+        except Exception:  # noqa: BLE001
+            continue
+        if item.category in _CATEGORY_WORDS:
+            ranked.append((doc, item))
+    ranked.sort(key=lambda pair: (mail_priority(pair[1]), -pair[0].timestamp.timestamp()))
+    return len(docs), ranked[:limit]
+
+
+def _message_ref(doc: Any) -> str:
+    return "m" + str(doc.doc_id).rsplit(":", 1)[-1]
+
+
+def _important_answer(question: str, now: datetime) -> FastAnswer:
+    since, when = _mail_window(question, now)
+    total, important = important_email(since)
+    if total == 0:
+        return FastAnswer(f"No email arrived {when}.", "mail")
+    if not important:
+        return FastAnswer(
+            f"{total} email{'s' if total != 1 else ''} arrived {when}; none look "
+            "important (newsletters, receipts and updates).",
+            "mail",
+        )
+    lines = []
+    refs = []
+    for doc, item in important:
+        ref = _message_ref(doc)
+        refs.append(ref)
+        account = doc.metadata.get("account", "")
+        detail = (item.safe_summary or "").strip()
+        lines.append(
+            f"- {doc.title} — from {doc.metadata.get('sender_name') or doc.author}"
+            + (f" ({account})" if account else "")
+            + f": {_CATEGORY_WORDS[item.category]}"
+            + (f". {detail}" if detail and detail.lower() != doc.title.lower() else "")
+            + f" [{ref}]"
+        )
+    return FastAnswer(
+        f"{total} email{'s' if total != 1 else ''} arrived {when}. "
+        f"{len(important)} look{'s' if len(important) == 1 else ''} important:\n"
+        + "\n".join(lines),
+        "mail",
+        refs,
+    )
+
+
 def _mail_answer(
-    question: str, summarize: Optional[Callable[[Any], Optional[str]]]
+    question: str,
+    summarize: Optional[Callable[[Any], Optional[str]]],
+    now: Optional[datetime] = None,
 ) -> Optional[FastAnswer]:
     from shield.connectors.apple_mail_search import search_messages
     from shield.tools.personal_data import latest_email
 
     q = question.lower().strip()
+    if _IMPORTANT.search(q) and not _LATEST.search(q):
+        if now is None:
+            from shield.tools.personal_data import _tz
+
+            now = datetime.now(_tz())
+        return _important_answer(question, now)
     match = _LATEST.search(q)
     if match:
         who = match.group("who").strip(" .?'’")
@@ -361,7 +458,7 @@ def _mail_line(ref: Any) -> str:
 
 _REMEMBER_THAT = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+)?"
-    r"(?:remember|keep in mind|make a note|note|don'?t forget)"
+    r"(?:remember|keep in mind|don'?t forget)"
     r"(?:\s+that|\s*:|\s*,)?\s+(?P<text>.+?)[.!]*$",
     re.IGNORECASE,
 )
@@ -460,6 +557,138 @@ def _memory_answer(question: str) -> Optional[FastAnswer]:
     )
 
 
+# ---------------------------------------------------------------------------
+# Notes: "note: ...", "take a note ...", "what did I note about ..."
+# ---------------------------------------------------------------------------
+
+_NOTE = re.compile(
+    r"^(?:please\s+)?(?:take a note|make a note|add a note|note(?: down)?(?!s)|"
+    r"jot(?: down)?|write down)\b\s*(?:that\b|:|,|-)?\s*(?P<text>.+?)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_NOTES_LIST = re.compile(
+    r"^(?:(?:show|list|read)(?: me)?|what are)(?: all)? (?:my )?(?:recent |latest |last )?"
+    r"notes?(?: (?:about|on|for) (?P<topic>.+?))?\s*\??$"
+    r"|^what did i (?:note|write down|jot down)(?: (?:about|on) (?P<topic2>.+?))?\s*\??$",
+    re.IGNORECASE,
+)
+
+
+def _notes_answer(question: str) -> Optional[FastAnswer]:
+    from shield.notes import NoteRefused, get_store
+    from shield.tools.note_tools import describe
+
+    listing = _NOTES_LIST.match(question)
+    if listing:
+        topic = (listing.group("topic") or listing.group("topic2") or "").strip()
+        store = get_store()
+        found = store.search(topic, limit=10) if topic else store.list(limit=10)
+        if not found:
+            about = f" about {topic}" if topic else ""
+            return FastAnswer(f"You have no notes{about}.", "notes")
+        heading = f"Your notes about {topic}:" if topic else "Your latest notes:"
+        return FastAnswer(
+            heading + "\n" + "\n".join(f"- {describe(n)}" for n in found),
+            "notes",
+            [n.ref for n in found],
+        )
+    match = _NOTE.match(question)
+    if not match or question.rstrip().endswith("?"):
+        return None
+    try:
+        note = get_store().add(
+            match.group("text"), source="you", provenance={"question": question[:500]}
+        )
+    except NoteRefused as exc:
+        return FastAnswer(str(exc), "notes")
+    return FastAnswer(f"Noted [{note.ref}]: {note.text}", "notes", [note.ref])
+
+
+# ---------------------------------------------------------------------------
+# Reminders: "remind me to call mum tomorrow at 6pm"
+# ---------------------------------------------------------------------------
+
+
+def _reminder_answer(question: str, now: Optional[datetime]) -> Optional[FastAnswer]:
+    from shield.agents.reminder_parse import parse
+
+    if not re.match(
+        r"^(?:hey\s+\w+[,\s]+)?(?:please\s+|can you\s+|could you\s+)?"
+        r"(?:remind me|set a reminder|add a reminder|create a reminder)\b",
+        question.strip(),
+        re.IGNORECASE,
+    ):
+        return None
+    if now is None:
+        from shield.tools.personal_data import _tz
+
+        now = datetime.now(_tz())
+    parsed = parse(question, now)
+    if parsed is None:
+        return None  # unclear: let the assistant ask
+    from shield.tools.action_tools import ProposeReminderTool
+
+    result = ProposeReminderTool().execute(
+        title=parsed.title, due=parsed.due.isoformat() if parsed.due else ""
+    )
+    if not result.success:
+        return FastAnswer(result.content, "error")
+    when = (
+        f" for {parsed.due.strftime('%a %b')} {parsed.due.day}, "
+        f"{parsed.due.strftime('%I:%M %p').lstrip('0')}"
+        if parsed.due
+        else ""
+    )
+    action_id = result.metadata.get("action_id", "")
+    done = _auto_approve_reminder(action_id)
+    if done is not None:
+        return FastAnswer(done, "reminder", [action_id])
+    return FastAnswer(
+        f"Reminder \u201c{parsed.title}\u201d{when} is ready. Approve it from the bell "
+        f"(or: shield actions approve {action_id}).",
+        "reminder",
+        [action_id],
+    )
+
+
+def _auto_approve_reminder(action_id: str) -> Optional[str]:
+    """Carry out a reminder straight away when the user opted in.
+
+    Only for reminders the user asked for in this message, with no email
+    read in the same turn. Returns the outcome text, or None to leave the
+    reminder waiting for approval.
+    """
+    from shield.actions import context
+
+    try:
+        from shield.core.config import load_config
+
+        if not load_config().actions.auto_approve_reminders:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    turn = context.current_turn()
+    if not action_id or turn is None or turn.read_email or not turn.asked_for_action:
+        return None
+    from shield.actions.execute import execute
+    from shield.actions.store import ActionError, get_store
+
+    store = get_store()
+    action = store.get(action_id)
+    if action is None or action.kind != "reminder_create" or action.warnings:
+        return None
+    try:
+        finished = store.approve(
+            action.id,
+            action.payload_hash,
+            execute,
+            actor="you (auto-approve reminders)",
+        )
+    except ActionError:
+        return None
+    return finished.result or finished.error
+
+
 #: Requests to do something (Phase 5 actions) are left to the agent.
 _ACTION_COMMAND = re.compile(
     r"^(?:hey\s+\w+[,\s]+)?(?:please\s+|can you\s+|could you\s+|would you\s+|"
@@ -475,6 +704,7 @@ def answer(
     *,
     today: date,
     summarize: Optional[Callable[[Any], Optional[str]]] = None,
+    now: Optional[datetime] = None,
 ) -> Optional[FastAnswer]:
     """A direct answer for a recognised question, or None to use the agent."""
     q = (question or "").strip()
@@ -484,11 +714,17 @@ def answer(
     remembered = _memory_answer(q)
     if remembered is not None:
         return remembered
+    noted = _notes_answer(q)
+    if noted is not None:
+        return noted
+    reminder = _reminder_answer(q, now)
+    if reminder is not None:
+        return reminder
     if _ACTION_COMMAND.search(lowered):
         return None  # "send/schedule/remind ..." needs the agent to propose it
     try:
         if _MAIL_WORDS.search(lowered):
-            return _mail_answer(q, summarize)
+            return _mail_answer(q, summarize, now)
         if re.search(r"\b(birthdays?|bday|anniversar(y|ies)|born)\b", lowered):
             return _special_answer(q)
         if _CALENDAR_WORDS.search(lowered):

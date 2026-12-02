@@ -55,26 +55,73 @@ def _split(url: str) -> tuple[str, str]:
     return parts.netloc, unquote(parts.path.lstrip("/"))
 
 
-def account_display_names(path: Path = _ACCOUNTS_DB) -> Dict[str, str]:
-    """Account id -> description from macOS's account list, if readable."""
+def _account_rows(path: Path = _ACCOUNTS_DB) -> Dict[str, tuple]:
+    """Account id -> (description, username), using the parent account's
+    values when the Mail account's own record has none.
+
+    The name you type in "Description" usually lives on the parent (the
+    Internet Account); Mail's folder id is the child (IMAP/EWS) record.
+    """
     try:
         uri = path.resolve().as_uri() + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=2)
     except (sqlite3.Error, OSError):
         return {}
     try:
-        rows = conn.execute(
-            "SELECT ZIDENTIFIER, ZACCOUNTDESCRIPTION, ZUSERNAME FROM ZACCOUNT"
-        ).fetchall()
+        try:
+            rows = conn.execute(
+                "SELECT c.ZIDENTIFIER, c.ZACCOUNTDESCRIPTION, c.ZUSERNAME, "
+                "p.ZACCOUNTDESCRIPTION, p.ZUSERNAME FROM ZACCOUNT c "
+                "LEFT JOIN ZACCOUNT p ON p.Z_PK = c.ZPARENTACCOUNT"
+            ).fetchall()
+        except sqlite3.Error:
+            rows = [
+                (i, d, u, None, None)
+                for i, d, u in conn.execute(
+                    "SELECT ZIDENTIFIER, ZACCOUNTDESCRIPTION, ZUSERNAME FROM ZACCOUNT"
+                ).fetchall()
+            ]
     except sqlite3.Error:
         return {}
     finally:
         conn.close()
+    result: Dict[str, tuple] = {}
+    for identifier, description, username, parent_description, parent_username in rows:
+        if identifier:
+            result[str(identifier)] = (
+                str(description or parent_description or ""),
+                str(username or parent_username or ""),
+            )
+    return result
+
+
+def account_display_names(path: Path = _ACCOUNTS_DB) -> Dict[str, str]:
+    """Account id -> description from macOS's account list, if readable."""
     names: Dict[str, str] = {}
-    for identifier, description, username in rows:
-        if identifier and (description or username):
-            names[str(identifier)] = str(description or username)
+    for identifier, (description, username) in _account_rows(path).items():
+        if description or username:
+            names[identifier] = description or username
     return names
+
+
+def account_address_hint(conn: sqlite3.Connection, mailbox_ids: List[int]) -> str:
+    """The address an account's mail is most often sent to (its own address),
+    from recent messages: tells apart accounts with the same name."""
+    if not mailbox_ids:
+        return ""
+    marks = ",".join("?" * len(mailbox_ids))
+    try:
+        row = conn.execute(
+            "SELECT a.address, COUNT(*) AS n FROM recipients r "
+            "JOIN addresses a ON a.ROWID = r.address "
+            "JOIN messages m ON m.ROWID = r.message "
+            f"WHERE m.mailbox IN ({marks}) AND r.type = 0 "
+            "GROUP BY a.address ORDER BY n DESC LIMIT 1",
+            mailbox_ids,
+        ).fetchone()
+    except sqlite3.Error:
+        return ""
+    return str(row[0]) if row and row[0] else ""
 
 
 def discover_accounts(
@@ -160,3 +207,50 @@ def gmail_inbox_sql(account: MailAccount) -> tuple[str, list[Any]]:
         sql += " AND NOT " + label_exists
         params.append(account.exclude_label)
     return sql, params
+
+
+#: Folders whose mail didn't "arrive" for you: what you sent or wrote, and
+#: what Mail or the server set aside as junk or deleted.
+_NOT_RECEIVED = re.compile(
+    r"^(sent|sent items|sent messages|sent mail|drafts|trash|deleted items|"
+    r"deleted messages|bin|junk|junk e-?mail|spam|bulk mail|outbox)$",
+    re.IGNORECASE,
+)
+
+
+def own_addresses(path: Path = _ACCOUNTS_DB) -> set:
+    """Your own email addresses (from macOS's account list), lower-case."""
+    try:
+        uri = path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=2)
+    except (sqlite3.Error, OSError):
+        return set()
+    try:
+        rows = conn.execute("SELECT ZUSERNAME FROM ZACCOUNT").fetchall()
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
+    return {str(r[0]).strip().lower() for r in rows if r[0] and "@" in str(r[0])}
+
+
+def received_mailbox_ids(conn: sqlite3.Connection, account: "MailAccount") -> List[int]:
+    """Every folder of *account* that holds mail you received (Inbox,
+    archives, your own folders), leaving out Sent, Drafts, Junk and Trash."""
+    from urllib.parse import unquote
+
+    prefix = account.inbox_url.rsplit("/", 1)[0] + "/"
+    ids = []
+    for row_id, url in conn.execute("SELECT ROWID, url FROM mailboxes"):
+        url = str(url or "")
+        if not url.startswith(prefix):
+            continue
+        name = unquote(url.rstrip("/").rsplit("/", 1)[-1])
+        if not _NOT_RECEIVED.match(name.strip()):
+            ids.append(int(row_id))
+    return ids
+
+
+def account_usernames(path: Path = _ACCOUNTS_DB) -> Dict[str, str]:
+    """Account id -> its sign-in address (to tell similar accounts apart)."""
+    return {i: u for i, (_, u) in _account_rows(path).items() if u}

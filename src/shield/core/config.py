@@ -1797,6 +1797,10 @@ class MailConfig:
     # (with gmail_exclude_label), or "all_mail".
     gmail_inbox_mode: str = "auto"
     gmail_exclude_label: int = 0
+    # What the morning briefing covers: "received" = all mail that arrived
+    # in the window, read or unread, wherever it is now (Inbox, archive,
+    # your folders; not Sent, Drafts, Junk or Trash). "inbox" = Inbox only.
+    briefing_scope: str = "received"
 
 
 @dataclass
@@ -1826,6 +1830,10 @@ class ActionsConfig:
     expire_hours: float = 24.0
     # Show a Mac notification when something is waiting for approval.
     notify: bool = True
+    # Opt-in: reminders you ask for yourself ("remind me to ... at 6pm") are
+    # added without the approval step. Never when SHIELD read an email in the
+    # same turn, and never for email or calendar actions.
+    auto_approve_reminders: bool = False
 
 
 @dataclass

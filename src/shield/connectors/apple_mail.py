@@ -192,11 +192,79 @@ _GMAIL_SELECT = """
 """
 
 
+# ---------------------------------------------------------------------------
+# How this Mail database stores dates
+# ---------------------------------------------------------------------------
+
+#: Seconds between 1970-01-01 and 2001-01-01 (Apple's "reference date").
+_APPLE_EPOCH = 978307200.0
+
+
+class MailTime:
+    """Converts between Unix time and the numbers this database stores.
+
+    Older Mail versions store seconds since 1970; some store seconds since
+    2001 (Apple's reference date) or milliseconds. The newest message tells
+    which: a Unix "now" is about 1.7e9, an Apple-reference "now" about 7.8e8,
+    and milliseconds are a thousand times larger.
+    """
+
+    def __init__(
+        self, scale: float = 1.0, offset: float = 0.0, newest: Optional[float] = None
+    ):
+        self.scale, self.offset, self.newest = scale, offset, newest
+
+    @classmethod
+    def detect(cls, conn: sqlite3.Connection) -> "MailTime":
+        try:
+            row = conn.execute(
+                "SELECT MAX(COALESCE(date_received, date_sent)) FROM messages"
+            ).fetchone()
+        except sqlite3.Error:
+            return cls()
+        value = float(row[0]) if row and row[0] is not None else None
+        if value is None or value <= 0:
+            return cls(newest=value)
+        scale = 1000.0 if value > 1e11 else 1.0
+        seconds = value / scale
+        offset = _APPLE_EPOCH if 3e8 < seconds < 1.25e9 else 0.0
+        return cls(scale, offset, value)
+
+    def to_db(self, unix_seconds: float) -> float:
+        return (unix_seconds - self.offset) * self.scale
+
+    def to_unix(self, value: Any) -> float:
+        return float(value) / self.scale + self.offset
+
+    def describe(self) -> str:
+        base = "seconds since 2001" if self.offset else "seconds since 1970"
+        if self.scale != 1.0:
+            base = base.replace("seconds", "milliseconds")
+        return base
+
+
+def briefing_scope() -> str:
+    """ "received" (default) or "inbox": see [mail] briefing_scope."""
+    config = _mail_config()
+    scope = str(getattr(config, "briefing_scope", "received") or "received").lower()
+    return scope if scope in ("received", "inbox") else "received"
+
+
+def _own_addresses() -> set:
+    from shield.connectors.apple_mail_accounts import own_addresses
+
+    try:
+        return own_addresses()
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 def _read_gmail_inbox(
     since: datetime,
     max_messages: int,
     account: Optional[MailAccount] = None,
     notes: Optional[list] = None,
+    scope: str = "inbox",
 ) -> list[Document]:
     """Recent Gmail Inbox messages from local All Mail and its emlx files.
 
@@ -229,15 +297,25 @@ def _read_gmail_inbox(
 
     fallback = False
     try:
-        condition, params = gmail_inbox_sql(account)
+        if scope == "received":
+            # All Mail holds everything once (Spam and Trash are separate);
+            # messages you sent are dropped below.
+            condition, params = "m.mailbox = ?", [account.all_mail_mailbox]
+        else:
+            condition, params = gmail_inbox_sql(account)
+        mail_time = MailTime.detect(conn)
         rows = conn.execute(
             _GMAIL_SELECT.format(condition=condition),
-            [*params, since.timestamp(), total_limit],
+            [*params, mail_time.to_db(since.timestamp()), total_limit],
         ).fetchall()
-        if not rows and account.inbox_label is not None:
+        if not rows and scope != "received" and account.inbox_label is not None:
             all_rows = conn.execute(
                 _GMAIL_SELECT.format(condition="m.mailbox = ?"),
-                [account.all_mail_mailbox, since.timestamp(), total_limit],
+                [
+                    account.all_mail_mailbox,
+                    mail_time.to_db(since.timestamp()),
+                    total_limit,
+                ],
             ).fetchall()
             if all_rows:
                 rows, fallback = all_rows, True
@@ -251,12 +329,15 @@ def _read_gmail_inbox(
     finally:
         conn.close()
 
+    own = _own_addresses() if scope == "received" else set()
     for row in rows:
         mail_id = str(row["row_id"])
+        if own and parseaddr(row["sender"] or "")[1].lower() in own:
+            continue  # you sent it
 
         try:
             timestamp = datetime.fromtimestamp(
-                float(row["date_received"]),
+                mail_time.to_unix(row["date_received"]),
                 tz=timezone.utc,
             ).astimezone(_LOCAL_TZ)
         except (ValueError, TypeError, OSError):
@@ -297,7 +378,11 @@ def _read_gmail_inbox(
                     "body_available": body_available,
                     "sender_name": headers.get("from_name", "") or sender_name,
                     "mail_headers": headers,
-                    "mailbox": "All Mail" if not fallback else "All Mail (unfiltered)",
+                    "mailbox": (
+                        "All Mail"
+                        if scope == "received" or not fallback
+                        else "All Mail (unfiltered)"
+                    ),
                     "message_id": rfc_message_id,
                     "mail_id": mail_id,
                 },
@@ -314,6 +399,7 @@ def _header_signals(message) -> dict:
     mailing lists set ``List-Unsubscribe``/``List-Id``, bulk senders set
     ``Precedence: bulk``, and machine-generated mail sets ``Auto-Submitted``.
     """
+
     def _get(name: str) -> str:
         try:
             value = message.get(name)
@@ -375,9 +461,7 @@ def _stats(documents: list, error: str = "") -> dict:
     """Coverage for one account: how many messages, how many with a body."""
     return {
         "fetched": len(documents),
-        "with_body": sum(
-            1 for doc in documents if doc.metadata.get("body_available")
-        ),
+        "with_body": sum(1 for doc in documents if doc.metadata.get("body_available")),
         "error": error,
     }
 
@@ -443,6 +527,7 @@ class AppleMailConnector(BaseConnector):
             return False
         finally:
             conn.close()
+
     def disconnect(self) -> None:
         # The connector holds no credentials or persistent session.
         pass
@@ -455,7 +540,6 @@ class AppleMailConnector(BaseConnector):
             last_sync=self._last_sync,
             error=self._error,
         )
-
 
     def sync(
         self,
@@ -478,7 +562,11 @@ class AppleMailConnector(BaseConnector):
         elif since.tzinfo is None:
             since = since.replace(tzinfo=_LOCAL_TZ)
 
+        mail_time = MailTime.detect(conn)
         cutoff = since.timestamp()
+        db_cutoff = mail_time.to_db(cutoff)
+        scope = briefing_scope()
+        own = _own_addresses() if scope == "received" else set()
 
         query = """
             SELECT
@@ -494,7 +582,7 @@ class AppleMailConnector(BaseConnector):
             JOIN subjects s ON s.ROWID = m.subject
             LEFT JOIN addresses a ON a.ROWID = m.sender
             JOIN mailboxes b ON b.ROWID = m.mailbox
-            WHERE b.url = ?
+            WHERE {where}
               AND m.deleted = 0
               AND COALESCE(m.date_received, m.date_sent) >= ?
             ORDER BY COALESCE(m.date_received, m.date_sent) DESC
@@ -527,6 +615,7 @@ class AppleMailConnector(BaseConnector):
                             self.max_per_account,
                             account,
                             self.notes,
+                            scope=scope,
                         )
                     except RuntimeError as exc:
                         self._error = str(exc)
@@ -547,10 +636,22 @@ class AppleMailConnector(BaseConnector):
                     continue
 
                 # All other accounts use the local Mail database.
-                rows = conn.execute(
-                    query,
-                    (inbox_url, cutoff, self.max_per_account),
-                ).fetchall()
+                if scope == "received":
+                    from shield.connectors.apple_mail_accounts import (
+                        received_mailbox_ids,
+                    )
+
+                    box_ids = received_mailbox_ids(conn, account) or [-1]
+                    marks = ",".join("?" * len(box_ids))
+                    rows = conn.execute(
+                        query.format(where=f"m.mailbox IN ({marks})"),
+                        (*box_ids, db_cutoff, self.max_per_account),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        query.format(where="b.url = ?"),
+                        (inbox_url, db_cutoff, self.max_per_account),
+                    ).fetchall()
 
                 documents: list[Document] = []
 
@@ -566,10 +667,18 @@ class AppleMailConnector(BaseConnector):
                     mail_id = path.name.removesuffix(".emlx")
                     emlx_by_id[mail_id] = path
 
+                seen_keys: set = set()
                 for row in rows:
                     row_id = int(row["row_id"])
+                    sender_addr = parseaddr(str(row["sender"] or ""))[1].lower()
+                    if own and sender_addr in own:
+                        continue  # you sent it
+                    # The same message can sit in two folders (IMAP copies).
+                    key = (row["subject"], sender_addr, row["date_received"])
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
                     emlx_path = emlx_by_id.get(str(row_id))
-
 
                     body = ""
                     body_available = False
@@ -580,41 +689,28 @@ class AppleMailConnector(BaseConnector):
                             _read_emlx(emlx_path)
                         )
 
-                    sender_header = str(
-                        row["sender"] or ""
-                    ).strip()
+                    sender_header = str(row["sender"] or "").strip()
 
-                    sender_name, sender_address = parseaddr(
-                        sender_header
-                    )
+                    sender_name, sender_address = parseaddr(sender_header)
 
-                    sender = (
-                        sender_address
-                        or sender_name
-                        or "Unknown sender"
-                    )
+                    sender = sender_address or sender_name or "Unknown sender"
 
-                    subject = (
-                        str(row["subject"] or "").strip()
-                        or "(No subject)"
-                    )
+                    subject = str(row["subject"] or "").strip() or "(No subject)"
 
                     received = row["date_received"]
                     if received is None:
-                       received = row["date_sent"]
+                        received = row["date_sent"]
 
                     if received is None:
                         continue
 
                     timestamp = datetime.fromtimestamp(
-                                     float(received), timezone.utc
-                                ).astimezone(_LOCAL_TZ)
+                        mail_time.to_unix(received), timezone.utc
+                    ).astimezone(_LOCAL_TZ)
 
                     documents.append(
                         Document(
-                            doc_id=(
-                                f"apple_mail:{account_id}:{row_id}"
-                            ),
+                            doc_id=(f"apple_mail:{account_id}:{row_id}"),
                             source="apple_mail",
                             doc_type="email",
                             title=subject,
@@ -622,9 +718,7 @@ class AppleMailConnector(BaseConnector):
                             participants=[sender],
                             content=body,
                             timestamp=timestamp,
-                            thread_id=str(
-                                row["conversation_id"] or ""
-                            ),
+                            thread_id=str(row["conversation_id"] or ""),
                             metadata={
                                 "account": account_name,
                                 "unread": not bool(row["is_read"]),
@@ -634,7 +728,9 @@ class AppleMailConnector(BaseConnector):
                                     headers.get("from_name", "") or sender_name
                                 ),
                                 "mail_headers": headers,
-                                "mailbox": "Inbox",
+                                "mailbox": (
+                                    "Inbox" if scope == "inbox" else "Received"
+                                ),
                             },
                         )
                     )
@@ -642,9 +738,7 @@ class AppleMailConnector(BaseConnector):
                 self.account_stats[account_name] = _stats(documents)
                 account_documents.append(documents)
         except sqlite3.Error as exc:
-            self._error = (
-                f"Apple Mail database query failed: {exc}"
-            )
+            self._error = f"Apple Mail database query failed: {exc}"
             return
         finally:
             conn.close()
@@ -678,4 +772,3 @@ class AppleMailConnector(BaseConnector):
         self._last_sync = datetime.now(timezone.utc)
 
         yield from documents
-

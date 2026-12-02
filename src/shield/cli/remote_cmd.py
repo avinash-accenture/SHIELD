@@ -198,6 +198,32 @@ def check(skip_http: bool) -> None:
     click.echo("  PASS  Private remote access is configured correctly.")
 
 
+def _tls_hint(error: str, base: str) -> List[str]:
+    """Explain Tailscale Serve's HTTPS failures, which are otherwise cryptic."""
+    lowered = error.lower()
+    name = base.split("://", 1)[-1]
+    if "handshake" in lowered and "timed out" in lowered:
+        return [
+            "Tailscale is probably still getting the HTTPS certificate for this "
+            "name (usual after a new Mac or a renamed tailnet; up to a couple of "
+            f"minutes). Open https://{name} in Safari on this Mac, wait until "
+            "SHIELD's page loads, then run shield remote check again.",
+            "  Still timing out after 5 minutes: shield remote setup --apply, and "
+            "check HTTPS Certificates is enabled in the Tailscale admin console (DNS).",
+        ]
+    if "tlsv1_alert_internal_error" not in lowered and "internal error" not in lowered:
+        return []
+    return [
+        "Tailscale has no HTTPS certificate for this Mac's name yet. Fix:",
+        "  1. Tailscale admin console (login.tailscale.com) > DNS: MagicDNS on and "
+        "HTTPS Certificates enabled.",
+        f"  2. Wait a minute and open https://{name} once in Safari on this Mac "
+        "(the first visit asks Tailscale to issue the certificate), then run "
+        "shield remote check again.",
+        "  3. Still failing: shield remote setup --apply (re-applies Tailscale Serve).",
+    ]
+
+
 def _http_checks(base: str, api_key: str) -> List[str]:
     import httpx
 
@@ -217,6 +243,7 @@ def _http_checks(base: str, api_key: str) -> List[str]:
                 )
     except httpx.HTTPError as exc:
         problems.append(f"Could not reach {base}: {exc}")
+        problems.extend(_tls_hint(str(exc), base))
     return problems
 
 
@@ -240,7 +267,14 @@ def build_server_plist(*, shield_path: str, working_dir: str, log_dir: str) -> b
             # Restart after a crash, but not in a tight loop.
             "KeepAlive": {"SuccessfulExit": False},
             "ThrottleInterval": 30,
-            "EnvironmentVariables": {"SHIELD_NO_UPDATE_CHECK": "1"},
+            # Wait for Ollama at login instead of failing and retrying.
+            "EnvironmentVariables": {
+                "SHIELD_NO_UPDATE_CHECK": "1",
+                "SHIELD_WAIT_FOR_ENGINE": "180",
+                # launchd's default PATH lacks Homebrew, where whisper-cli
+                # and ffmpeg usually live.
+                "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            },
             "StandardOutPath": str(Path(log_dir) / "server.log"),
             "StandardErrorPath": str(Path(log_dir) / "server.err.log"),
         }
